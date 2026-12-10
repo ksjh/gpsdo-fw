@@ -176,6 +176,24 @@ Limits:
   values near half the grid period against the opposite sign and keep the
   one that matches the expected 1 s phase change.
 
+## Required hardware modification: PPS output
+
+The disciplined, OCXO-derived PPS is the main time output of this
+firmware: it is what a PTP grandmaster (e.g. ts2phc with an i210 SDP
+input) or any time interval measurement needs, and the 10 MHz output
+cannot replace it. It is generated on **PB1** (TIM3 CH4), a Bluepill pin
+that the stock device does not bring out. The PPS SMA of the stock
+device carries the GPS receiver's own PPS, not the disciplined one.
+
+So every unit needs this modification, with the stock internal receiver
+too: PB1 to its own connector on the enclosure, through a buffer (e.g. a
+single-gate LVC driver with series termination for 50 Ω) and ESD
+protection; PB1 itself is a bare 3.3 V MCU pin. The output only steps
+its phase while acquiring (error above 1 µs); a grandmaster should use it
+only while the lock output PA1 is active or the status reports state L
+(H: holdover, the user's decision). The constant delay of the output path
+is compensated with "PPS ofs".
+
 ## Hardware assumptions to check
 
 - **Timer trigger connections**: TIM3 started by TIM1 via ITR0, TIM2
@@ -192,22 +210,15 @@ Limits:
   stalls the CPU for ~20–40 ms; writes happen right after a PPS output edge.
   The millisecond clock loses that time (harmless: second counts between
   PPS edges tolerate +-500 ms).
-- **PPS connectors (open; essential output, e.g. as PTP grandmaster time
-  source, and needed for every external measurement)**: the
-  existing PPS SMA carries the GPS receiver's PPS, the same node as the
-  capture input PA8. With an external receiver (adapter board) that SMA
-  can become the PPS *input*. The disciplined, OCXO-derived PPS (PB1,
-  TIM3 CH4) is then only on a Bluepill pin and needs its own connector on
-  the enclosure. Points for the hardware:
-  - PB1 is a bare 3.3 V MCU pin: a buffer (e.g. a single-gate LVC driver
-    with series termination for 50 Ω) and ESD protection before the SMA.
-  - Feeding PPS into the existing SMA while the internal receiver is still
-    fitted makes two outputs fight on PA8: remove or isolate the internal
-    receiver's PPS (jumper or series resistor).
+- **External receiver**: with an external receiver (adapter board) the
+  existing PPS SMA can become the PPS *input*:
+  - Feeding PPS into it while the internal receiver is still fitted makes
+    two outputs fight on PA8: remove or isolate the internal receiver's
+    PPS (jumper or series resistor).
   - The PPS input should be 3.3 V logic at PA8. PA8 is a 5 V tolerant
     (FT) pin on the STM32F103, but clone MCUs may differ, so 3.3 V is the
     safe choice; a 50 Ω cable needs a termination at the input side.
-  - The constant delay of these paths is compensated with "PPS ofs".
+  - The constant delay of this path is compensated with "PPS ofs".
 
 ## First test
 
