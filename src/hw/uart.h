@@ -22,5 +22,6 @@ size_t uart_read(uart_port_t port, uint8_t* buf, size_t max);
 size_t uart_write(uart_port_t port, const uint8_t* data, size_t len); // returns bytes accepted
 void   uart_poll(uart_port_t port);
 int    uart_tx_idle(uart_port_t port);
+size_t uart_tx_free(uart_port_t port);
 
 #endif

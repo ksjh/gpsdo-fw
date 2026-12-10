@@ -2,8 +2,10 @@
 
 #include "core/display_clock.h"
 #include "core/fmt.h"
+#include "core/host_filter.h"
 #include "core/locator.h"
 #include "core/nmea.h"
+#include "core/status_nmea.h"
 #include "hw/system.h"
 #include "hw/uart.h"
 
@@ -22,6 +24,14 @@ static uint16_t        line_len;
 static bool            line_overflow;
 static uint32_t        last_reconfigure_ms;
 
+// Sentences of our own for the host, inserted between receiver sentences
+#define HOST_QUEUE 6
+static char          host_queue[HOST_QUEUE][STATUS_SENTENCE_MAX];
+static uint8_t       host_queue_head, host_queue_count;
+static bool          host_at_line_start = true; // last byte forwarded to the host was '\n'
+static host_filter_t host_filter;
+static bool          id_query;
+
 void gnss_init(uint32_t baud)
 {
     memset(&st, 0, sizeof(st));
@@ -30,6 +40,38 @@ void gnss_init(uint32_t baud)
     uart_init(UART_GPS, baud);
     uart_init(UART_HOST, baud);
     last_reconfigure_ms = system_ms();
+    host_filter_init(&host_filter);
+}
+
+bool gnss_host_send(const char* sentence)
+{
+    if (host_queue_count == HOST_QUEUE || strlen(sentence) >= STATUS_SENTENCE_MAX) {
+        return false;
+    }
+    strcpy(host_queue[(host_queue_head + host_queue_count) % HOST_QUEUE], sentence);
+    host_queue_count++;
+    return true;
+}
+
+bool gnss_take_id_query(void)
+{
+    const bool q = id_query;
+    id_query     = false;
+    return q;
+}
+
+static void flush_host_queue(void)
+{
+    while (host_queue_count > 0 && host_at_line_start) {
+        const char*  sentence = host_queue[host_queue_head];
+        const size_t len      = strlen(sentence);
+        if (uart_tx_free(UART_HOST) < len) {
+            return; // whole sentences only; try again later
+        }
+        uart_write(UART_HOST, (const uint8_t*)sentence, len);
+        host_queue_head = (uint8_t)((host_queue_head + 1u) % HOST_QUEUE);
+        host_queue_count--;
+    }
 }
 
 const gnss_status_t* gnss_status(void) { return &st; }
@@ -161,6 +203,7 @@ void gnss_poll(void)
     // Receiver -> parser and host
     while ((n = uart_read(UART_GPS, buf, sizeof(buf))) > 0) {
         uart_write(UART_HOST, buf, n);
+        host_at_line_start = (buf[n - 1] == '\n');
         for (size_t i = 0; i < n; i++) {
             const char c = (char)buf[i];
             if (c == '\n') {
@@ -177,10 +220,23 @@ void gnss_poll(void)
             }
         }
     }
-    // Host -> receiver (configuration tools)
+    flush_host_queue();
+
+    // Host -> receiver (configuration tools), except queries addressed to us
+    char           fwd[HOST_FILTER_LINE_MAX + 1];
+    const uint32_t now_ms = system_ms();
     while ((n = uart_read(UART_HOST, buf, sizeof(buf))) > 0) {
-        uart_write(UART_GPS, buf, n);
+        for (size_t i = 0; i < n; i++) {
+            const char*  query;
+            const size_t k = host_filter_byte(&host_filter, (char)buf[i], now_ms, fwd, &query);
+            uart_write(UART_GPS, (const uint8_t*)fwd, k);
+            if (query && status_is_id_query(query)) {
+                id_query = true;
+            }
+        }
     }
+    n = host_filter_poll(&host_filter, now_ms, fwd);
+    uart_write(UART_GPS, (const uint8_t*)fwd, n);
     uart_poll(UART_GPS);
     uart_poll(UART_HOST);
 

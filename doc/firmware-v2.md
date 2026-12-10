@@ -33,9 +33,69 @@ test/       host tests and the OCXO/GPS simulation model
 4. PLL: state A (acquire), T (tracking), L (locked), H (holdover) plus the
    time error. The frequency lock output (PA1) is active in L.
 
-Settings menu (click): UTC offset, date format, contrast, PPS output
-offset (ns, for cable and input delays), final loop time constant,
-GPS baud rate, recalibration.
+### Display and controls
+
+Turn to switch status screens: time, date (both with state), lock history
+(time locked or in holdover, number of lock losses), frequency and PWM,
+time error and loop time constant, satellites and HDOP, diagnostics,
+latitude, longitude, locator, altitude, calibration, version and uptime,
+unit ID.
+
+Diagnostics screen: `O` PPS samples rejected as outliers, `R` timebase
+resynchronisations, `E` NMEA framing/checksum errors, `M` seconds without
+PPS (all since start-up).
+
+Click opens the menu. Main level: UTC offset, date format, contrast,
+"Advanced", exit. Advanced: PPS output offset (ns, for cable and input
+delays), final loop time constant, GPS baud rate, status output on/off,
+recalibration, back. Click edits/applies (and saves), a long press anywhere
+returns to the time screen.
+
+## Status output on the host port
+
+Besides the passed-through receiver sentences, the firmware sends standard
+NMEA 0183 TXT sentences with talker ID ZQ ("timekeeper, quartz"). NMEA
+0183 reserves `$P` + three-letter code for proprietary sentences, but the
+codes are assigned by NMEA and the list is not public, so a standard
+sentence is used instead:
+
+| Text id | When | Content |
+|---|---|---|
+| 90 | start-up, every 60 s, on query | `ID=ksjh/gpsdo-fw;PROTO=1;FW=<version>;UID=<8 hex>` |
+| 91 | every second | `S=<state>;X=<time error ns>;F=<frequency ppb>;P=<PWM>;T=<tau s>` |
+| 92 | every second | `N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>` |
+| 93 | every 10 s | `O=<outliers>;R=<resyncs>;E=<NMEA errors>;M=<missing PPS s>` |
+
+States: W wait for GPS, C calibrating, A acquire, T tracking, L locked,
+H holdover. X is the measured time error of the local timescale against the
+GPS PPS (positive: local clock ahead). F is the PLL's estimate of the
+free-running OCXO offset at the calibrated PWM value.
+
+Example:
+```
+$ZQTXT,01,01,90,ID=ksjh/gpsdo-fw;PROTO=1;FW=2.0-dev;UID=3A7F21C4*25
+$ZQTXT,01,01,91,S=L;X=12;F=-1.234;P=50012;T=300*62
+$ZQTXT,01,01,92,N=12;Q=1;L=3600;H=0*7F
+$ZQTXT,01,01,93,O=3;R=0;E=7;M=42*45
+```
+
+A program should interpret 91..93 only after it has seen
+`ID=ksjh/gpsdo-fw` on the same port. New keys may be added within the same
+`PROTO`; `PROTO` changes when existing keys change meaning. The NMEA query
+`$CCZQQ,TXT*2E` (any talker in place of `CC`) is answered with sentence 90
+at once; it is not forwarded to the receiver. Everything else from the host,
+including binary protocols such as UBX, still goes to the receiver.
+
+The sentences are inserted between receiver sentences, never inside one,
+and only as a whole. At 9600 baud the port carries the receiver's own output
+plus about 100 bytes/s of status; with a talkative receiver configuration a
+higher baud rate is advisable.
+
+`UID` is a CRC-32 of the MCU's 96-bit unique ID, to tell units apart.
+
+`tools/gpsdo_log.py` identifies the firmware and writes one CSV row per
+second (`--query` asks for the identification instead of waiting up to 60 s;
+`--selftest` checks the parser without hardware).
 
 ## Hardware assumptions to check
 

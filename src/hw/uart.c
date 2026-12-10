@@ -127,3 +127,9 @@ void uart_poll(uart_port_t port)
     p->tx_busy         = len;
     p->tx_dma->CCR     = DMA_CCR_MINC | DMA_CCR_DIR | DMA_CCR_EN;
 }
+
+size_t uart_tx_free(uart_port_t port)
+{
+    const port_t* p = &ports[port];
+    return (size_t)((p->tx_tail + TX_SIZE - p->tx_head - 1u) % TX_SIZE);
+}

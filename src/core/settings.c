@@ -15,6 +15,7 @@ void settings_defaults(settings_t* s)
     s->pps_offset_ns = 0;
     s->gps_baud      = 9600;
     s->tau_max_s     = 300;
+    s->status_output = 1;
 }
 
 bool settings_sanitize(settings_t* s)
@@ -35,6 +36,7 @@ bool settings_sanitize(settings_t* s)
             || s->gps_baud == 115200,
         gps_baud);
     FIX(s->tau_max_s >= 60 && s->tau_max_s <= 4000, tau_max_s);
+    FIX(s->status_output <= 1, status_output);
     if (s->cal_valid && s->k_e15 == 0) {
         s->cal_valid = 0;
         changed      = true;

@@ -18,7 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SETTINGS_VERSION 1
+#define SETTINGS_VERSION 2
 
 typedef struct {
     // Calibration result
@@ -33,7 +33,8 @@ typedef struct {
     int32_t  pps_offset_ns;  // output edge shift (cable and input delays)
     uint32_t gps_baud;
     uint16_t tau_max_s;      // final PLL time constant
-    uint16_t reserved;
+    uint8_t  status_output;  // ZQTXT status sentences on the host port (0/1)
+    uint8_t  reserved;
 } settings_t;
 
 #define SETTINGS_HEADER_SIZE 16u // magic, sequence, version, length

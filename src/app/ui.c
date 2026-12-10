@@ -13,72 +13,104 @@
 
 #define REFRESH_MS 250u
 
+// ---------------------------------------------------------------- screens and menu items
+
 enum {
     SCR_TIME,
     SCR_DATE,
+    SCR_LOCK,
     SCR_FREQ,
     SCR_PHASE,
     SCR_GPS,
+    SCR_DIAG,
     SCR_LAT,
     SCR_LON,
     SCR_LOCATOR,
     SCR_ALT,
     SCR_CAL,
     SCR_INFO,
+    SCR_UID,
     SCR_COUNT
 };
 
-enum {
-    ITEM_UTC,
-    ITEM_DATE,
-    ITEM_CONTRAST,
-    ITEM_PPS_OFS,
-    ITEM_TAU,
-    ITEM_BAUD,
-    ITEM_RECAL,
-    ITEM_EXIT,
-    ITEM_COUNT
+typedef enum {
+    I_UTC,
+    I_DATE,
+    I_CONTRAST,
+    I_ADVANCED,
+    I_EXIT,
+    I_PPS_OFS,
+    I_TAU,
+    I_BAUD,
+    I_STATUS,
+    I_RECAL,
+    I_BACK,
+} item_t;
+
+static const char* const item_names[] = {
+    [I_UTC] = "UTC ofs", [I_DATE] = "Date",    [I_CONTRAST] = "Contrst", [I_ADVANCED] = "Advanced",
+    [I_EXIT] = "Exit",   [I_PPS_OFS] = "PPS ofs", [I_TAU] = "Tau max", [I_BAUD] = "GPS bd",
+    [I_STATUS] = "Status", [I_RECAL] = "Recal", [I_BACK] = "Back",
 };
 
-static const char* const item_names[ITEM_COUNT] = { "UTC ofs", "Date", "Contrst", "PPS ofs",
-                                                    "Tau max", "GPS bd", "Recal", "Exit" };
+static const item_t level_main[]     = { I_UTC, I_DATE, I_CONTRAST, I_ADVANCED, I_EXIT };
+static const item_t level_advanced[] = { I_PPS_OFS, I_TAU, I_BAUD, I_STATUS, I_RECAL, I_BACK };
+
 static const char* const date_names[5] = { "dd/mm/yy", "mm/dd/yy", "yy/mm/dd", "dd.mm.yy", "yy-mm-dd" };
 static const uint16_t    tau_values[]  = { 60, 120, 300, 600, 1200, 2400, 3600 };
 static const uint32_t    baud_values[] = { 9600, 19200, 38400, 57600, 115200 };
 
+#define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
+
 static int        screen;
-static bool       in_menu;
-static int        item;
+static int        level;   // -1: status screens, 0: main menu, 1: advanced
+static int        menu_pos; // position within the menu level
 static bool       editing;
-static settings_t edit;        // working copy while editing
+static settings_t edit;    // working copy while editing
 static bool       recal_yes;
 static uint32_t   last_draw_ms;
 static uint32_t   last_edge;
 
+static int wrap(int v, int n) { return ((v % n) + n) % n; }
+
+static item_t current_item(void) { return level == 0 ? level_main[menu_pos] : level_advanced[menu_pos]; }
+
+static int level_size(void) { return level == 0 ? COUNT(level_main) : COUNT(level_advanced); }
+
 void ui_init(void)
 {
-    screen   = SCR_TIME;
-    in_menu  = false;
-    editing  = false;
+    screen  = SCR_TIME;
+    level   = -1;
+    editing = false;
     lcd_clear();
 }
 
-static int wrap(int v, int n) { return ((v % n) + n) % n; }
-
 // ---------------------------------------------------------------- formatting
 
-// Time error in 7 characters with unit: "+12n", "-3.4u", "+250m"
+// Time error with unit: "+12n", "-3.4u", "+250m"
 static void fmt_phase(char* buf, size_t size, int64_t ps)
 {
     const int64_t a    = ps < 0 ? -ps : ps;
     const char    sign = ps < 0 ? '-' : '+';
-    if (a < 1000000LL) { // < 1 us: ns
+    if (a < 1000000LL) {
         snprintf(buf, size, "%c%ldn", sign, (long)((a + 500) / 1000));
-    } else if (a < 1000000000LL) { // < 1 ms: us with one decimal
+    } else if (a < 1000000000LL) {
         const long t = (long)((a + 50000) / 100000);
         snprintf(buf, size, "%c%ld.%ldu", sign, t / 10, t % 10);
     } else {
         snprintf(buf, size, "%c%ldm", sign, (long)((a + 500000000LL) / 1000000000LL));
+    }
+}
+
+// Duration in at most 6 characters: "59m59s", "99h59m", "999d23h"
+static void fmt_duration(char* buf, size_t size, uint32_t s)
+{
+    if (s < 3600u) {
+        snprintf(buf, size, "%lum%02lus", (unsigned long)(s / 60u), (unsigned long)(s % 60u));
+    } else if (s < 100u * 3600u) {
+        snprintf(buf, size, "%luh%02lum", (unsigned long)(s / 3600u), (unsigned long)(s / 60u % 60u));
+    } else {
+        snprintf(buf, size, "%lud%02luh", (unsigned long)(s / 86400u), (unsigned long)(s / 3600u % 24u));
     }
 }
 
@@ -94,12 +126,10 @@ static void state_text(char* buf, size_t size)
             snprintf(buf, size, "Cal%c%3lum", stage[calib_stage(&app.cal)], (unsigned long)(app.cal.elapsed_s / 60u));
             break;
         }
-        case MODE_RUNNING: {
-            static const char st[] = "ATLH";
+        case MODE_RUNNING:
             fmt_phase(ph, sizeof(ph), app.phase_ps);
-            snprintf(buf, size, "%c%7s", st[pll_state(&app.pll)], ph);
+            snprintf(buf, size, "%c%7s", "ATLH"[pll_state(&app.pll)], ph);
             break;
-        }
         default:
             snprintf(buf, size, "OCXO?");
             break;
@@ -111,7 +141,7 @@ static void state_text(char* buf, size_t size)
 static void draw_status(void)
 {
     const gnss_status_t* g = gnss_status();
-    char                 r0[24] = "", r1[24] = "";
+    char                 r0[24] = "", r1[24] = "", t[16];
 
     switch (screen) {
         case SCR_TIME:
@@ -122,36 +152,50 @@ static void draw_status(void)
             snprintf(r0, sizeof(r0), "%s", g->date[0] ? g->date : "--/--/--");
             state_text(r1, sizeof(r1));
             break;
-        case SCR_FREQ: {
-            // Integrator frequency: the OCXO's offset at pwm0, in ppb
-            char f[12] = "-";
-            if (app.mode == MODE_RUNNING) {
-                fmt_fixed(f, sizeof(f), pll_frequency_ppt(&app.pll), 3);
+        case SCR_LOCK:
+            if (app.locked) {
+                fmt_duration(t, sizeof(t), app_locked_s());
+                snprintf(r0, sizeof(r0), "L %s", t);
+            } else if (app.holdover) {
+                fmt_duration(t, sizeof(t), app_holdover_s());
+                snprintf(r0, sizeof(r0), "H %s", t);
+            } else {
+                snprintf(r0, sizeof(r0), "Unlocked");
             }
-            snprintf(r0, sizeof(r0), "F%s", f);
+            snprintf(r1, sizeof(r1), "Lost%4lu", (unsigned long)app.lock_losses);
+            break;
+        case SCR_FREQ:
+            // Integrator frequency: the OCXO's free-running offset at pwm0, in ppb
+            if (app.mode == MODE_RUNNING) {
+                fmt_fixed(t, sizeof(t), pll_frequency_ppt(&app.pll), 3);
+            } else {
+                snprintf(t, sizeof(t), "-");
+            }
+            snprintf(r0, sizeof(r0), "F%s", t);
             snprintf(r1, sizeof(r1), "P%u", app.pwm);
             break;
-        }
-        case SCR_PHASE: {
-            char ph[12];
-            fmt_phase(ph, sizeof(ph), app.phase_ps);
-            snprintf(r0, sizeof(r0), "x%s", ph);
+        case SCR_PHASE:
+            fmt_phase(t, sizeof(t), app.phase_ps);
+            snprintf(r0, sizeof(r0), "x%s", t);
             if (app.mode == MODE_RUNNING) {
                 snprintf(r1, sizeof(r1), "T%us", pll_tau(&app.pll));
             } else {
                 snprintf(r1, sizeof(r1), "T-");
             }
             break;
-        }
         case SCR_GPS:
-            snprintf(r0, sizeof(r0), "Sat%2u F%u", g->sats, g->fix_quality);
+            snprintf(r0, sizeof(r0), "Sat%2u Q%u", g->sats, g->fix_quality);
             if (g->hdop_valid) {
-                char h[10];
-                fmt_fixed(h, sizeof(h), g->hdop_centi, 2);
-                snprintf(r1, sizeof(r1), "HDOP%s", h);
+                fmt_fixed(t, sizeof(t), g->hdop_centi, 2);
+                snprintf(r1, sizeof(r1), "HDOP%s", t);
             } else {
                 snprintf(r1, sizeof(r1), "HDOP -");
             }
+            break;
+        case SCR_DIAG:
+            // O PPS outliers, R timebase resyncs, E NMEA errors, M missing PPS seconds
+            snprintf(r0, sizeof(r0), "O%lu R%lu", (unsigned long)app.pll.outliers_total, (unsigned long)app.timebase_resyncs);
+            snprintf(r1, sizeof(r1), "E%lu M%lu", (unsigned long)g->errors, (unsigned long)app.missing_pps);
             break;
         case SCR_LAT:
         case SCR_LON:
@@ -177,9 +221,8 @@ static void draw_status(void)
         case SCR_CAL:
             if (app.settings.cal_valid) {
                 // K in ppt per PWM step with two decimals: k_e15 / 10
-                char k[12];
-                fmt_fixed(k, sizeof(k), app.settings.k_e15 / 10, 2);
-                snprintf(r0, sizeof(r0), "K%sp", k);
+                fmt_fixed(t, sizeof(t), app.settings.k_e15 / 10, 2);
+                snprintf(r0, sizeof(r0), "K%sp", t);
                 snprintf(r1, sizeof(r1), "S%us E%d", app.settings.cal_settle_s, (int)app.last_cal_error);
             } else {
                 snprintf(r0, sizeof(r0), "No cal");
@@ -188,14 +231,19 @@ static void draw_status(void)
             break;
         case SCR_INFO:
             snprintf(r0, sizeof(r0), "v%s", FIRMWARE_VERSION);
-            snprintf(r1, sizeof(r1), "%lus", (unsigned long)app.uptime_s);
+            fmt_duration(t, sizeof(t), app.uptime_s);
+            snprintf(r1, sizeof(r1), "Up %s", t);
+            break;
+        case SCR_UID:
+            snprintf(r0, sizeof(r0), "Unit ID");
+            snprintf(r1, sizeof(r1), "%08lX", (unsigned long)app.uid);
             break;
     }
     lcd_print(0, 0, r0, LCD_COLS);
     lcd_print(0, 1, r1, LCD_COLS);
 }
 
-// ---------------------------------------------------------------- settings menu
+// ---------------------------------------------------------------- menu
 
 static int index_of_u16(const uint16_t* v, int n, uint16_t x)
 {
@@ -209,39 +257,40 @@ static int index_of_u32(const uint32_t* v, int n, uint32_t x)
     return 0;
 }
 
+static bool editable(item_t it) { return it != I_ADVANCED && it != I_EXIT && it != I_BACK; }
+
 static void edit_value(int d)
 {
-    switch (item) {
-        case ITEM_UTC:
+    switch (current_item()) {
+        case I_UTC:
             edit.utc_offset_h = (int8_t)(wrap(edit.utc_offset_h + 14 + d, 29) - 14);
             break;
-        case ITEM_DATE:
+        case I_DATE:
             edit.date_format = (uint8_t)wrap(edit.date_format + d, 5);
             break;
-        case ITEM_CONTRAST: {
-            int c = edit.contrast + 5 * d;
+        case I_CONTRAST: {
+            const int c   = edit.contrast + 5 * d;
             edit.contrast = (uint8_t)(c < 0 ? 0 : c > 100 ? 100 : c);
             timebase_set_contrast(edit.contrast); // live preview
             break;
         }
-        case ITEM_PPS_OFS: {
-            // 1 ns per detent, faster when turned quickly
-            const int step = (d > 2 || d < -2) ? d * 10 : d;
-            int32_t   v    = edit.pps_offset_ns + step;
+        case I_PPS_OFS: {
+            // 1 ns per detent, 10 ns per detent when turned quickly
+            const int     step = (d > 2 || d < -2) ? d * 10 : d;
+            const int32_t v    = edit.pps_offset_ns + step;
             edit.pps_offset_ns = v > 999999 ? 999999 : v < -999999 ? -999999 : v;
             break;
         }
-        case ITEM_TAU: {
-            const int n = (int)(sizeof(tau_values) / sizeof(tau_values[0]));
-            edit.tau_max_s = tau_values[wrap(index_of_u16(tau_values, n, edit.tau_max_s) + d, n)];
+        case I_TAU:
+            edit.tau_max_s = tau_values[wrap(index_of_u16(tau_values, COUNT(tau_values), edit.tau_max_s) + d, COUNT(tau_values))];
             break;
-        }
-        case ITEM_BAUD: {
-            const int n = (int)(sizeof(baud_values) / sizeof(baud_values[0]));
-            edit.gps_baud = baud_values[wrap(index_of_u32(baud_values, n, edit.gps_baud) + d, n)];
+        case I_BAUD:
+            edit.gps_baud = baud_values[wrap(index_of_u32(baud_values, COUNT(baud_values), edit.gps_baud) + d, COUNT(baud_values))];
             break;
-        }
-        case ITEM_RECAL:
+        case I_STATUS:
+            edit.status_output = !edit.status_output;
+            break;
+        case I_RECAL:
             recal_yes = !recal_yes;
             break;
         default:
@@ -251,27 +300,30 @@ static void edit_value(int d)
 
 static void draw_menu(void)
 {
-    char r1[24] = "";
-    const settings_t* s = editing ? &edit : &app.settings;
-    switch (item) {
-        case ITEM_UTC:      snprintf(r1, sizeof(r1), "%+dh", s->utc_offset_h); break;
-        case ITEM_DATE:     snprintf(r1, sizeof(r1), "%s", date_names[s->date_format % 5]); break;
-        case ITEM_CONTRAST: snprintf(r1, sizeof(r1), "%u%%", s->contrast); break;
-        case ITEM_PPS_OFS:  snprintf(r1, sizeof(r1), "%ldns", (long)s->pps_offset_ns); break;
-        case ITEM_TAU:      snprintf(r1, sizeof(r1), "%us", s->tau_max_s); break;
-        case ITEM_BAUD:     snprintf(r1, sizeof(r1), "%lu", (unsigned long)s->gps_baud); break;
-        case ITEM_RECAL:    snprintf(r1, sizeof(r1), "%s", editing ? (recal_yes ? "Yes?" : "No") : ""); break;
-        default:            break;
+    const item_t      it = current_item();
+    const settings_t* s  = editing ? &edit : &app.settings;
+    char              r0[16], r1[24] = "";
+    switch (it) {
+        case I_UTC:      snprintf(r1, sizeof(r1), "%+dh", s->utc_offset_h); break;
+        case I_DATE:     snprintf(r1, sizeof(r1), "%s", date_names[s->date_format % 5]); break;
+        case I_CONTRAST: snprintf(r1, sizeof(r1), "%u%%", s->contrast); break;
+        case I_PPS_OFS:  snprintf(r1, sizeof(r1), "%ldns", (long)s->pps_offset_ns); break;
+        case I_TAU:      snprintf(r1, sizeof(r1), "%us", s->tau_max_s); break;
+        case I_BAUD:     snprintf(r1, sizeof(r1), "%lu", (unsigned long)s->gps_baud); break;
+        case I_STATUS:   snprintf(r1, sizeof(r1), "%s", s->status_output ? "On" : "Off"); break;
+        case I_RECAL:    snprintf(r1, sizeof(r1), "%s", editing ? (recal_yes ? "Yes?" : "No") : ""); break;
+        case I_ADVANCED: snprintf(r1, sizeof(r1), ">"); break;
+        default:         break;
     }
-    char r0[16];
-    snprintf(r0, sizeof(r0), "%s%c", item_names[item], editing ? '?' : ' ');
+    snprintf(r0, sizeof(r0), "%s%s", item_names[it], editing ? "?" : "");
     lcd_print(0, 0, r0, LCD_COLS);
     lcd_print(0, 1, r1, LCD_COLS);
 }
 
 static void apply_edit(void)
 {
-    if (item == ITEM_RECAL) {
+    const item_t it = current_item();
+    if (it == I_RECAL) {
         if (recal_yes) {
             app_recalibrate();
         }
@@ -292,6 +344,16 @@ static void apply_edit(void)
     app_settings_changed();
 }
 
+static void leave_to_main_screen(void)
+{
+    if (editing) {
+        timebase_set_contrast(app.settings.contrast); // discard a contrast preview
+    }
+    editing = false;
+    level   = -1;
+    screen  = SCR_TIME;
+}
+
 static void handle_input(void)
 {
     const int            d = input_rotation();
@@ -299,37 +361,45 @@ static void handle_input(void)
     if (!d && b == INPUT_NONE) {
         return;
     }
-    if (!in_menu) {
+    last_draw_ms = 0; // redraw now
+
+    if (b == INPUT_LONG) {
+        leave_to_main_screen();
+        return;
+    }
+    if (level < 0) {
         if (d) screen = wrap(screen + d, SCR_COUNT);
         if (b == INPUT_CLICK) {
-            in_menu = true;
-            item    = 0;
-            editing = false;
+            level = 0;
+            menu_pos = 0;
         }
-    } else if (!editing) {
-        if (d) item = wrap(item + d, ITEM_COUNT);
-        if (b == INPUT_CLICK) {
-            if (item == ITEM_EXIT) {
-                in_menu = false;
-            } else {
-                editing   = true;
-                edit      = app.settings;
-                recal_yes = false;
-            }
-        } else if (b == INPUT_LONG) {
-            in_menu = false;
-        }
-    } else {
+        return;
+    }
+    if (editing) {
         if (d) edit_value(d);
         if (b == INPUT_CLICK) {
             apply_edit();
             editing = false;
-        } else if (b == INPUT_LONG) {
-            timebase_set_contrast(app.settings.contrast); // undo preview
-            editing = false;
+        }
+        return;
+    }
+    if (d) menu_pos = wrap(menu_pos + d, level_size());
+    if (b == INPUT_CLICK) {
+        const item_t it = current_item();
+        if (it == I_EXIT) {
+            level = -1;
+        } else if (it == I_ADVANCED) {
+            level = 1;
+            menu_pos = 0;
+        } else if (it == I_BACK) {
+            level = 0;
+            menu_pos = 3; // "Advanced"
+        } else if (editable(it)) {
+            editing   = true;
+            edit      = app.settings;
+            recal_yes = false;
         }
     }
-    last_draw_ms = 0; // redraw now
 }
 
 // ---------------------------------------------------------------- main entry
@@ -351,7 +421,7 @@ void ui_update(void)
     }
     last_edge    = edge;
     last_draw_ms = now ? now : 1;
-    if (in_menu) {
+    if (level >= 0) {
         draw_menu();
     } else {
         draw_status();

@@ -12,6 +12,7 @@
  */
 #include "app.h"
 
+#include "core/status_nmea.h"
 #include "core/timescale.h"
 #include "gnss.h"
 #include "hw/board.h"
@@ -28,6 +29,9 @@
 #define GPS_STABLE_S       10u
 #define SAMPLE_TIMEOUT_MS  1500u
 #define PWM0_SAVE_PERIOD_S (6u * 3600u)
+#define ID_PERIOD_S        60u
+#define DIAG_PERIOD_S      10u
+#define MCU_UID_ADDRESS    0x1FFFF7E8u // 96-bit unique device ID (RM0008 30.2)
 
 app_t app;
 
@@ -40,6 +44,7 @@ static bool         save_requested;
 static uint32_t     save_after_edge;
 static uint32_t     last_pwm0_save_s;
 static uint32_t     last_uptime_ms;
+static uint32_t     status_count;    // status reports sent
 
 // ---------------------------------------------------------------- settings
 
@@ -132,9 +137,35 @@ static void start_pll(void)
 
 void app_recalibrate(void)
 {
+    if (app.locked) {
+        app.lock_losses++;
+    }
+    app.locked             = false;
+    app.holdover           = false;
     app.settings.cal_valid = 0;
     app.mode               = MODE_WAIT_GPS;
     gps_ok_s               = 0;
+}
+
+uint32_t app_locked_s(void) { return app.locked ? app.uptime_s - app.locked_since_s : 0; }
+
+uint32_t app_holdover_s(void) { return app.holdover ? app.uptime_s - app.holdover_since_s : 0; }
+
+static void update_lock_history(void)
+{
+    const pll_state_t st     = pll_state(&app.pll);
+    const bool        locked = (st == PLL_LOCKED);
+    const bool        hold   = (st == PLL_HOLDOVER);
+    if (locked && !app.locked) {
+        app.locked_since_s = app.uptime_s;
+    } else if (!locked && app.locked) {
+        app.lock_losses++;
+    }
+    if (hold && !app.holdover) {
+        app.holdover_since_s = app.uptime_s;
+    }
+    app.locked   = locked;
+    app.holdover = hold;
 }
 
 static void feed(bool valid, int64_t phase_ps)
@@ -181,6 +212,7 @@ static void feed(bool valid, int64_t phase_ps)
                 timebase_step(ticks);
             }
             set_pwm(out.pwm);
+            update_lock_history();
             // Keep the learned frequency for the next start
             if (pll_state(&app.pll) == PLL_LOCKED && app.uptime_s - last_pwm0_save_s >= PWM0_SAVE_PERIOD_S) {
                 last_pwm0_save_s  = app.uptime_s;
@@ -193,6 +225,56 @@ static void feed(bool valid, int64_t phase_ps)
         default:
             break;
     }
+}
+
+static char state_char(void)
+{
+    switch (app.mode) {
+        case MODE_WAIT_GPS:    return 'W';
+        case MODE_CALIBRATING: return 'C';
+        case MODE_RUNNING:     return "ATLH"[pll_state(&app.pll)];
+        default:               return '?';
+    }
+}
+
+static void send_id(void)
+{
+    char s[STATUS_SENTENCE_MAX];
+    if (status_build_id(s, sizeof(s), FIRMWARE_VERSION, app.uid)) {
+        gnss_host_send(s);
+    }
+}
+
+// Once per second, after the sample has been processed
+static void send_status(void)
+{
+    if (!app.settings.status_output) {
+        return;
+    }
+    const gnss_status_t* g = gnss_status();
+    status_report_t      r;
+    r.state       = state_char();
+    r.phase_ps    = app.phase_ps;
+    r.freq_ppt    = app.mode == MODE_RUNNING ? pll_frequency_ppt(&app.pll) : 0;
+    r.pwm         = app.pwm;
+    r.tau_s       = app.mode == MODE_RUNNING ? pll_tau(&app.pll) : 0;
+    r.sats        = g->sats;
+    r.fix_quality = g->fix_quality;
+    r.locked_s    = app_locked_s();
+    r.holdover_s  = app_holdover_s();
+    r.outliers    = app.pll.outliers_total;
+    r.resyncs     = app.timebase_resyncs;
+    r.nmea_errors = g->errors;
+    r.missing_pps = app.missing_pps;
+
+    if (status_count % ID_PERIOD_S == 0) {
+        send_id();
+    }
+    char s[STATUS_SENTENCE_MAX];
+    if (status_build(s, sizeof(s), STATUS_MAIN_TEXT_ID, &r)) gnss_host_send(s);
+    if (status_build(s, sizeof(s), STATUS_GNSS_TEXT_ID, &r)) gnss_host_send(s);
+    if (status_count % DIAG_PERIOD_S == 0 && status_build(s, sizeof(s), STATUS_DIAG_TEXT_ID, &r)) gnss_host_send(s);
+    status_count++;
 }
 
 static void process_pps(void)
@@ -218,15 +300,21 @@ static void process_pps(void)
         for (uint32_t i = invalid_fed + 1u; i < seconds; i++) {
             feed(false, 0);
         }
+        if (seconds > 1u + invalid_fed) {
+            app.missing_pps += seconds - 1u - invalid_fed;
+        }
         invalid_fed = 0;
         feed(valid, app.phase_ps);
+        send_status();
         return;
     }
 
     // No capture: one invalid sample per missing second
     if (system_ms() - last_sample_ms > SAMPLE_TIMEOUT_MS) {
         invalid_fed++;
+        app.missing_pps++;
         feed(false, 0);
+        send_status();
         last_sample_ms -= 500u; // next timeout 1 s later
     }
 }
@@ -248,6 +336,7 @@ int main(void)
     lcd_init();
 
     memset(&app, 0, sizeof(app));
+    app.uid = settings_crc32((const uint8_t*)MCU_UID_ADDRESS, 12);
     settings_read();
     if (!clock_ok) {
         app.mode = MODE_NO_CLOCK;
@@ -281,6 +370,9 @@ int main(void)
         board_gps_lock(app.pps_present && gnss_has_fix(FIX_MAX_AGE_MS));
         board_freq_lock(app.mode == MODE_RUNNING && pll_state(&app.pll) == PLL_LOCKED);
 
+        if (gnss_take_id_query()) {
+            send_id(); // answered even with the periodic output switched off
+        }
         ui_update();
         save_if_due();
     }

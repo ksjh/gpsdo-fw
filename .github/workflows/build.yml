@@ -18,6 +18,7 @@ jobs:
         cmake -S test -B build-test
         cmake --build build-test
         ctest --test-dir build-test --output-on-failure
+        python3 tools/gpsdo_log.py --selftest
 
   build:
     runs-on: ${{ matrix.os }}

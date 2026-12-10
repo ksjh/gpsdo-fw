@@ -30,8 +30,21 @@ typedef struct {
     bool          pps_present;    // GPS PPS seen within the last 2 s
     int64_t       phase_ps;       // last measured time error
     uint32_t      uptime_s;
+    uint32_t      uid;            // hash of the MCU unique ID
+    // Diagnostics (since start-up)
     uint32_t      timebase_resyncs;
+    uint32_t      missing_pps;    // seconds without a PPS capture
+    // Lock history
+    bool          locked;
+    uint32_t      locked_since_s;   // uptime when PLL_LOCKED was entered
+    bool          holdover;
+    uint32_t      holdover_since_s;
+    uint32_t      lock_losses;      // LOCKED left for another state
 } app_t;
+
+// Seconds in the current lock or holdover (0 if not in that state)
+uint32_t app_locked_s(void);
+uint32_t app_holdover_s(void);
 
 extern app_t app;
 

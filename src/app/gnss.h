@@ -39,4 +39,11 @@ void                 gnss_set_display(int8_t utc_offset_h, uint8_t date_format);
 void                 gnss_set_baud(uint32_t baud);
 const char*          gnss_model_name(gnss_model_t m);
 
+// Queues a complete sentence for the host port. It is sent at the next
+// line boundary of the passthrough, never inside a receiver sentence.
+// Returns false if the queue is full.
+bool gnss_host_send(const char* sentence);
+// True once per received "$ttZQQ,TXT" query from the host
+bool gnss_take_id_query(void);
+
 #endif
