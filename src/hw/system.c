@@ -1,0 +1,74 @@
+#include "system.h"
+
+#include "board.h"
+
+static volatile uint32_t ms_counter;
+static void (*hook)(void);
+
+bool system_clock_init(void)
+{
+    // 10 MHz square wave from the OCXO on OSC_IN: bypass the crystal driver
+    RCC->CR |= RCC_CR_HSEBYP;
+    RCC->CR |= RCC_CR_HSEON;
+    for (uint32_t i = 0; !(RCC->CR & RCC_CR_HSERDY); i++) {
+        if (i > 200000u) { // some 100 ms on HSI
+            RCC->CR &= ~(RCC_CR_HSEON | RCC_CR_HSEBYP);
+            SystemCoreClock = 8000000u;
+            return false;
+        }
+    }
+
+    // 70 MHz needs two flash wait states (> 48 MHz)
+    FLASH->ACR = FLASH_ACR_PRFTBE | FLASH_ACR_LATENCY_2;
+
+    // PLL = HSE x 7; AHB /1, APB2 /1, APB1 /2 (max. 36 MHz)
+    RCC->CFGR = RCC_CFGR_PLLSRC | RCC_CFGR_PLLMULL7 | RCC_CFGR_HPRE_DIV1 | RCC_CFGR_PPRE2_DIV1 | RCC_CFGR_PPRE1_DIV2;
+    RCC->CR |= RCC_CR_PLLON;
+    while (!(RCC->CR & RCC_CR_PLLRDY)) {
+    }
+    RCC->CFGR |= RCC_CFGR_SW_PLL;
+    while ((RCC->CFGR & RCC_CFGR_SWS) != RCC_CFGR_SWS_PLL) {
+    }
+    SystemCoreClock = BOARD_HCLK_HZ;
+    return true;
+}
+
+void system_tick_init(void (*tick_hook)(void))
+{
+    hook = tick_hook;
+    SysTick->LOAD = SystemCoreClock / 1000u - 1u;
+    SysTick->VAL  = 0;
+    NVIC_SetPriority(SysTick_IRQn, 3); // lowest of the interrupts used
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
+}
+
+void SysTick_Handler(void)
+{
+    ms_counter++;
+    if (hook) {
+        hook();
+    }
+}
+
+uint32_t system_ms(void) { return ms_counter; }
+
+// Busy wait on the SysTick down-counter (works on clones without DWT)
+void delay_us(uint32_t us)
+{
+    const uint32_t reload  = SysTick->LOAD + 1u;
+    uint32_t       remain  = us * (SystemCoreClock / 1000000u);
+    uint32_t       last    = SysTick->VAL;
+    while (remain > 0) {
+        const uint32_t now     = SysTick->VAL;
+        const uint32_t elapsed = (last >= now) ? last - now : last + reload - now;
+        last                   = now;
+        remain                 = (elapsed >= remain) ? 0 : remain - elapsed;
+    }
+}
+
+void delay_ms(uint32_t ms)
+{
+    while (ms--) {
+        delay_us(1000);
+    }
+}

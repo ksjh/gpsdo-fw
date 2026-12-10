@@ -1,0 +1,48 @@
+/*
+ * Timebase: PPS capture, PPS output, EFC and contrast PWM.
+ *
+ * TIM1  70 MHz, free-running 16 bit. CH1 captures the GPS PPS (PA8),
+ *       CH2 is the EFC PWM (PA9), CH3 the contrast PWM (PA10). Its counter
+ *       enable is TRGO, which starts TIM3 in the same cycle.
+ * TIM3  70 MHz, free-running 16 bit, started by TIM1 (trigger mode). CH4
+ *       drives the PPS output (PB1) by output compare. TRGO = update.
+ * TIM2  counts TIM3 overflows (external clock mode 1 from ITR2), so
+ *       TIM2:TIM3 is a 32-bit 70 MHz timebase (wraps every 61 s). The CH1
+ *       compare interrupt arms the PPS output in the overflow period of the
+ *       edge (see ts_arm_plan).
+ *
+ * Local timescale: second boundaries every 70e6 ticks of TIM2:TIM3. The
+ * output edge is a boundary plus the configured offset. TIM3 runs a few
+ * ticks behind TIM1 (trigger delay); this constant is part of that offset.
+ *
+ * Interrupt priorities: TIM2 (arming) 0, TIM1 (capture) 1, SysTick 3.
+ * Flash erase stalls the CPU for ~20 ms, so settings are only written
+ * right after an output edge (timebase_edge_count changed).
+ */
+#ifndef TIMEBASE_H
+#define TIMEBASE_H
+
+#include "core/timescale.h"
+#include <stdbool.h>
+#include <stdint.h>
+
+void timebase_init(uint16_t pwm, uint8_t contrast_percent);
+
+// Latest GPS PPS capture; true if new since the last call
+bool timebase_poll_capture(ts_raw_t* raw);
+
+// Moves the local timescale by step_ticks (phase += step_ticks); the output
+// edges follow from the next unarmed edge on
+void timebase_step(int64_t step_ticks);
+
+void timebase_set_pwm(uint16_t pwm);
+void timebase_set_contrast(uint8_t percent);
+void timebase_set_output_offset(int32_t ticks);
+
+// Increments when an output edge has been armed (it occurs within ~1 ms)
+uint32_t timebase_edge_count(void);
+
+// Call from the 1 ms tick: ends the 100 ms output pulse
+void timebase_tick(void);
+
+#endif
