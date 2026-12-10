@@ -19,6 +19,8 @@ void ocxo_sim_default_params(ocxo_sim_params_t* p)
     p->pps_sigma_s     = 30e-9;
     p->sawtooth_rate   = 0.0137;
     p->dropout_start_s = -1;
+    p->glitch_at_s     = -1;
+    p->gps_step_at_s   = -1;
 }
 
 // splitmix64 for seeding, xorshift64* for the stream
@@ -64,7 +66,7 @@ double ocxo_sim_slope(const ocxo_sim_params_t* p, double pwm)
 static double environment_offset(const ocxo_sim_t* s)
 {
     const ocxo_sim_params_t* p = &s->p;
-    double                   y = p->drift_per_s * s->t;
+    double                   y = p->drift_per_s * s->t + s->y_rw;
     if (p->warmup_tau_s > 0) {
         y += p->warmup_amp * exp(-s->t / p->warmup_tau_s);
     }
@@ -88,6 +90,9 @@ bool ocxo_sim_tick(ocxo_sim_t* s, uint16_t pwm, int64_t* phase_ps)
         s->x += (efc_offset(p, s->v) + environment_offset(s)) * dt; // the OCXO sees the filtered EFC value
     }
     s->x += p->wfm_sigma * gauss(&s->rng); // white FM: random walk of phase
+    if (p->rwfm_sigma > 0) {
+        s->y_rw += p->rwfm_sigma * gauss(&s->rng);
+    }
 
     const int32_t sec = (int32_t)lround(s->t);
     if (p->dropout_start_s >= 0 && sec > p->dropout_start_s && sec <= p->dropout_start_s + p->dropout_len_s) {
@@ -96,6 +101,12 @@ bool ocxo_sim_tick(ocxo_sim_t* s, uint16_t pwm, int64_t* phase_ps)
 
     // GPS PPS errors: white PM plus receiver granularity (sawtooth)
     double meas = s->x + p->pps_sigma_s * gauss(&s->rng);
+    if (sec == p->glitch_at_s) {
+        meas += p->glitch_s;
+    }
+    if (p->gps_step_at_s >= 0 && sec >= p->gps_step_at_s) {
+        meas -= p->gps_step_s; // GPS PPS later = local clock appears earlier
+    }
     if (p->sawtooth_s > 0) {
         s->saw_phase += p->sawtooth_rate;
         s->saw_phase -= floor(s->saw_phase);
@@ -106,4 +117,14 @@ bool ocxo_sim_tick(ocxo_sim_t* s, uint16_t pwm, int64_t* phase_ps)
     const double ticks = floor(meas * p->f0 + p->capture_phase);
     *phase_ps          = llround(ticks * 1e12 / p->f0);
     return true;
+}
+
+void ocxo_sim_step_phase(ocxo_sim_t* s, int64_t phase_ps) { s->x += phase_ps * 1e-12; }
+
+double ocxo_sim_true_phase(const ocxo_sim_t* s)
+{
+    // Against the GPS PPS as the receiver outputs it (without noise)
+    const ocxo_sim_params_t* p = &s->p;
+    const int32_t            sec = (int32_t)lround(s->t);
+    return s->x - ((p->gps_step_at_s >= 0 && sec >= p->gps_step_at_s) ? p->gps_step_s : 0);
 }

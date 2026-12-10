@@ -28,12 +28,18 @@ typedef struct {
     double warmup_tau_s;
 
     double wfm_sigma;       // white FM, fractional frequency per 1 s sample
+    double rwfm_sigma;      // random-walk FM: frequency step per second (sigma)
     double pps_sigma_s;     // white PM of the GPS PPS [s]
     double sawtooth_s;      // receiver PPS granularity [s] (0 = off)
     double sawtooth_rate;   // sawtooth cycles per second; small = hanging bridges
 
     int32_t dropout_start_s; // first second without PPS (-1 = none)
     int32_t dropout_len_s;
+
+    int32_t glitch_at_s;     // one PPS sample off by glitch_s (-1 = none)
+    double  glitch_s;
+    int32_t gps_step_at_s;   // GPS PPS permanently shifted by gps_step_s from then on (-1 = none)
+    double  gps_step_s;
 } ocxo_sim_params_t;
 
 typedef struct {
@@ -42,6 +48,7 @@ typedef struct {
     double            v;     // filtered PWM value at the OCXO's EFC input
     double            x;     // true time error [s]
     double            saw_phase;
+    double            y_rw;  // random-walk FM state
     uint64_t          rng;
 } ocxo_sim_t;
 
@@ -55,7 +62,14 @@ void ocxo_sim_init(ocxo_sim_t* s, const ocxo_sim_params_t* p, uint64_t seed, uin
 // firmware would see it (quantised to 1/f0, unwrapped, in ps).
 bool ocxo_sim_tick(ocxo_sim_t* s, uint16_t pwm, int64_t* phase_ps);
 
-// Noise-free frequency offset at the current time for a settled PWM value
+// Shifts the local timescale (what the firmware does when the loop requests
+// a phase step); phase_ps is added to all following phase measurements.
+void ocxo_sim_step_phase(ocxo_sim_t* s, int64_t phase_ps);
+
+// True time error of the local timescale against the GPS PPS, without PPS noise [s]
+double ocxo_sim_true_phase(const ocxo_sim_t* s);
+
+// Frequency offset at the current time for a settled PWM value (without white FM)
 double ocxo_sim_offset(const ocxo_sim_t* s, double pwm);
 
 // True local EFC slope dy/dp at a PWM value
