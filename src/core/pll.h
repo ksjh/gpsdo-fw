@@ -1,0 +1,100 @@
+/*
+ * Phase-locked loop steering the OCXO to GPS: a type-2 (PI) loop on the time
+ * error x between the local timescale and the GPS PPS.
+ *
+ * Per second, with loop time constant T (natural frequency 1/T rad/s) and
+ * damping zeta:
+ *     I     += x / T^2                    (frequency estimate, ppt)
+ *     y_cmd  = -(2 zeta x / T + I)        (frequency correction, ppt)
+ *     pwm    = pwm0 + y_cmd / K           (first-order sigma-delta for the fraction)
+ * x in ps, so x/T is ps/s = ppt. The noise bandwidth is
+ * B_L = (zeta + 1/(4 zeta)) / (2 T) Hz.
+ *
+ * Gear shifting: the loop starts with tau_min and doubles T after 3 T
+ * seconds with the filtered |x| below lock_ps, up to tau_max. The integrator
+ * holds a frequency, so changing T does not disturb it. Above gear_down_ps
+ * (after at least T seconds in this gear) T is halved, above unlock_ps it
+ * drops to tau_min. A type-2 loop follows a linear frequency drift D with a
+ * constant phase error D * T^2 (4 ns for 1e-9/day at T = 600 s, but 250 ns
+ * for warm-up drift of 1e-8 in 4 h), so the loop settles at the largest T
+ * the current drift allows.
+ *
+ * Phase errors above align_ps are not slewed out but removed by a phase step
+ * of the local timescale, which the caller applies before the next sample
+ * (see pll_output_t). This happens at start-up and after long holdover. At
+ * most one step per align_holdoff_s: if the OCXO cannot reach the frequency
+ * (PWM at a limit), the phase runs away again at once, and steps every few
+ * seconds would only make the PPS output jump. Until the next step is
+ * allowed, the loop holds the integrator frequency.
+ *
+ * A sample whose phase differs from the previous one by more than outlier_ps
+ * is ignored; after outlier_max such samples in a row the new phase is
+ * accepted (a real step, e.g. receiver restart). Without PPS the loop holds
+ * the integrator frequency; after holdover_s seconds it reports holdover.
+ */
+#ifndef PLL_H
+#define PLL_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct {
+    uint16_t pwm_min, pwm_max;
+    uint16_t tau_min_s;     // at least about 3 x EFC settling time
+    uint16_t tau_max_s;
+    uint16_t damping_milli; // zeta * 1000
+    uint8_t  outlier_max;
+    uint8_t  holdover_s;
+    uint16_t align_holdoff_s;
+    int64_t  align_ps;      // the PI terms only see errors up to this (overflow-safe up to ~1 ms)
+    int64_t  outlier_ps;
+    int64_t  lock_ps;
+    int64_t  gear_down_ps;
+    int64_t  unlock_ps;
+} pll_config_t;
+
+typedef enum {
+    PLL_ACQUIRE,  // tau_min, phase error large or just aligned
+    PLL_TRACK,    // gearing up
+    PLL_LOCKED,   // tau_max and |x| below lock_ps
+    PLL_HOLDOVER, // no PPS for holdover_s seconds
+} pll_state_t;
+
+typedef struct {
+    uint16_t pwm;           // PWM value to apply now
+    int64_t  phase_step_ps; // add this to the local timescale before the next sample (usually 0)
+} pll_output_t;
+
+typedef struct {
+    pll_config_t cfg;
+    int32_t      k_e15;
+    uint16_t     pwm0;
+
+    pll_state_t state;
+    uint16_t    tau;
+    uint32_t    tau_age_s;    // seconds since the last change of tau
+    int64_t     integ_e6;     // integrator I in 1e-6 ppt
+    int64_t     sd_err_e6;    // sigma-delta remainder in 1e-6 PWM steps
+    int64_t     abs_x_filt;   // filtered |x| in ps
+    int64_t     last_x;
+    bool        has_last;
+    uint8_t     outliers;
+    uint8_t     missing;
+    int64_t     x;            // last accepted phase error
+    uint16_t    pwm;
+    uint32_t    since_step_s; // seconds since the last requested phase step
+} pll_t;
+
+void pll_default_config(pll_config_t* cfg);
+
+// Starts with the calibration result
+void         pll_start(pll_t* p, const pll_config_t* cfg, int32_t k_e15, uint16_t pwm0);
+pll_output_t pll_update(pll_t* p, bool pps_valid, int64_t phase_ps);
+
+pll_state_t pll_state(const pll_t* p);
+uint16_t    pll_tau(const pll_t* p);
+int64_t     pll_phase_ps(const pll_t* p);      // last accepted time error
+int32_t     pll_frequency_ppt(const pll_t* p); // integrator I: estimated free-running offset at pwm0 (+ = fast)
+uint16_t    pll_holdover_pwm(const pll_t* p);  // PWM for the integrator frequency alone (worth saving)
+
+#endif

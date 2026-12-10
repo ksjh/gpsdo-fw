@@ -1,0 +1,187 @@
+#include "pll.h"
+
+#include <string.h>
+
+#define E6 1000000LL
+
+void pll_default_config(pll_config_t* cfg)
+{
+    cfg->pwm_min       = 0;
+    cfg->pwm_max       = 65535;
+    cfg->tau_min_s     = 60;
+    cfg->tau_max_s     = 300; // from the simulation sweep (test_pll); revisit with measured OCXO ADEV
+    cfg->damping_milli = 707;
+    cfg->outlier_max   = 5;
+    cfg->holdover_s    = 5;
+    cfg->align_holdoff_s = 300;
+    cfg->align_ps      = 1000000;   // 1 us
+    cfg->outlier_ps    = 500000;    // 500 ns between successive samples
+    cfg->lock_ps       = 100000;    // 100 ns
+    cfg->gear_down_ps  = 200000;    // 200 ns
+    cfg->unlock_ps     = 500000;    // 500 ns
+}
+
+static int64_t abs64(int64_t v) { return v < 0 ? -v : v; }
+
+static int64_t div_round(int64_t num, int64_t den)
+{
+    if (den < 0) {
+        num = -num;
+        den = -den;
+    }
+    return (num >= 0) ? (num + den / 2) / den : -((-num + den / 2) / den);
+}
+
+void pll_start(pll_t* p, const pll_config_t* cfg, int32_t k_e15, uint16_t pwm0)
+{
+    memset(p, 0, sizeof(*p));
+    p->cfg   = *cfg;
+    p->k_e15 = k_e15;
+    p->pwm0  = pwm0;
+    p->tau   = cfg->tau_min_s;
+    p->state = PLL_ACQUIRE;
+    p->pwm   = pwm0;
+    p->since_step_s = cfg->align_holdoff_s; // allow the first alignment at once
+}
+
+// PWM steps (in 1e-6) for a frequency change in 1e-6 ppt: (ppt * 1000 / k_e15)
+static int64_t pwm_offset_e6(const pll_t* p, int64_t freq_e6) { return div_round(freq_e6 * 1000, p->k_e15); }
+
+// Sets p->pwm for a frequency correction, with sigma-delta for the fraction.
+// Returns -1/+1 if the PWM range clipped the command in that direction, else 0.
+static int set_frequency(pll_t* p, int64_t freq_e6)
+{
+    const int64_t target_e6 = (int64_t)p->pwm0 * E6 + pwm_offset_e6(p, freq_e6) + p->sd_err_e6;
+    int64_t       pwm       = div_round(target_e6, E6);
+    int           clipped   = 0;
+    if (pwm < p->cfg.pwm_min) {
+        pwm     = p->cfg.pwm_min;
+        clipped = -1;
+    } else if (pwm > p->cfg.pwm_max) {
+        pwm     = p->cfg.pwm_max;
+        clipped = 1;
+    }
+    // Carry the rounding error to the next second, but not a clipping error
+    p->sd_err_e6 = clipped ? 0 : target_e6 - pwm * E6;
+    p->pwm       = (uint16_t)pwm;
+    return clipped;
+}
+
+static void set_tau(pll_t* p, uint16_t tau)
+{
+    p->tau       = tau;
+    p->tau_age_s = 0;
+}
+
+static pll_output_t output(const pll_t* p, int64_t step)
+{
+    pll_output_t out = { p->pwm, step };
+    return out;
+}
+
+pll_output_t pll_update(pll_t* p, bool pps_valid, int64_t phase_ps)
+{
+    if (p->since_step_s < UINT32_MAX) {
+        p->since_step_s++;
+    }
+    if (!pps_valid) {
+        // Hold the integrator frequency; the P term refers to an old phase
+        if (p->missing < UINT8_MAX) {
+            p->missing++;
+        }
+        if (p->missing >= p->cfg.holdover_s) {
+            p->state = PLL_HOLDOVER;
+        }
+        set_frequency(p, -p->integ_e6);
+        return output(p, 0);
+    }
+    const bool after_holdover = (p->state == PLL_HOLDOVER);
+    p->missing                = 0;
+
+    // Outliers: compare with the previous accepted sample. After holdover the
+    // phase may have wandered, so there is no reference.
+    if (p->has_last && !after_holdover && abs64(phase_ps - p->last_x) > p->cfg.outlier_ps) {
+        if (++p->outliers < p->cfg.outlier_max) {
+            return output(p, 0); // keep the current PWM
+        }
+    }
+    p->outliers = 0;
+
+    // Large phase error: step the timescale instead of slewing. Within the
+    // hold-off, hold the integrator frequency: the PI terms are only meant
+    // for errors up to align_ps (this also bounds the products below).
+    if (abs64(phase_ps) > p->cfg.align_ps) {
+        p->has_last = false;
+        p->state    = PLL_ACQUIRE;
+        set_tau(p, p->cfg.tau_min_s);
+        if (p->since_step_s >= p->cfg.align_holdoff_s) {
+            p->since_step_s = 0;
+            p->x            = 0;
+            p->abs_x_filt   = 0;
+            return output(p, -phase_ps);
+        }
+        p->x          = phase_ps;
+        p->abs_x_filt = phase_ps < 0 ? -phase_ps : phase_ps;
+        set_frequency(p, -p->integ_e6);
+        return output(p, 0);
+    }
+    if (after_holdover) {
+        p->state = PLL_TRACK;
+    }
+
+    p->x        = phase_ps;
+    p->last_x   = phase_ps;
+    p->has_last = true;
+
+    // PI controller, all frequencies in 1e-6 ppt
+    const int64_t t2     = (int64_t)p->tau * p->tau;
+    const int64_t di     = div_round(phase_ps * E6, t2);
+    const int64_t prop   = div_round(phase_ps * E6 * 2 * p->cfg.damping_milli, 1000LL * p->tau);
+    p->integ_e6 += di;
+    const int clipped = set_frequency(p, -(prop + p->integ_e6));
+    // Anti-windup: do not integrate further into a clipped direction.
+    // freq_dir = +1: the frequency correction -(prop + I) hit its maximum
+    // (PWM limit in the direction of positive K), so a negative di would
+    // only wind up the integrator; and vice versa.
+    const int freq_dir = (p->k_e15 > 0) ? clipped : -clipped;
+    if ((freq_dir > 0 && di < 0) || (freq_dir < 0 && di > 0)) {
+        p->integ_e6 -= di;
+    }
+
+    // Lock detection and gear shifting; |x| filtered over about 16 s
+    p->abs_x_filt += (abs64(phase_ps) - p->abs_x_filt) / 16;
+    p->tau_age_s++;
+    if (p->abs_x_filt > p->cfg.unlock_ps) {
+        if (p->tau != p->cfg.tau_min_s) {
+            set_tau(p, p->cfg.tau_min_s);
+        }
+        p->state = PLL_ACQUIRE;
+    } else if (p->abs_x_filt > p->cfg.gear_down_ps) {
+        if (p->tau > p->cfg.tau_min_s && p->tau_age_s >= p->tau) {
+            set_tau(p, (uint16_t)(p->tau / 2 < p->cfg.tau_min_s ? p->cfg.tau_min_s : p->tau / 2));
+        }
+        p->state = PLL_TRACK;
+    } else if (p->abs_x_filt < p->cfg.lock_ps) {
+        if (p->tau < p->cfg.tau_max_s && p->tau_age_s >= 3u * p->tau) {
+            set_tau(p, (uint16_t)(2u * p->tau > p->cfg.tau_max_s ? p->cfg.tau_max_s : 2u * p->tau));
+        }
+        p->state = (p->tau == p->cfg.tau_max_s) ? PLL_LOCKED : PLL_TRACK;
+    }
+    return output(p, 0);
+}
+
+pll_state_t pll_state(const pll_t* p) { return p->state; }
+
+uint16_t pll_tau(const pll_t* p) { return p->tau; }
+
+int64_t pll_phase_ps(const pll_t* p) { return p->x; }
+
+int32_t pll_frequency_ppt(const pll_t* p) { return (int32_t)div_round(p->integ_e6, E6); }
+
+uint16_t pll_holdover_pwm(const pll_t* p)
+{
+    int64_t pwm = div_round((int64_t)p->pwm0 * E6 + pwm_offset_e6(p, -p->integ_e6), E6);
+    if (pwm < p->cfg.pwm_min) pwm = p->cfg.pwm_min;
+    if (pwm > p->cfg.pwm_max) pwm = p->cfg.pwm_max;
+    return (uint16_t)pwm;
+}

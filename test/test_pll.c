@@ -1,0 +1,249 @@
+#include "core/pll.h"
+#include "sim/ocxo_sim.h"
+#include "test.h"
+
+#include <math.h>
+#include <stdlib.h>
+
+typedef struct {
+    int      steps;            // phase steps requested
+    int32_t  lock_s;           // first second in PLL_LOCKED (-1: never)
+    int32_t  holdover_s;       // seconds in PLL_HOLDOVER
+    double   rms_true_ns;      // true time error RMS from stats_from_s on
+    double   mean_true_ns;
+    double   sd_true_ns;
+    double   max_true_ns;
+    double   adev100, adev1000; // of the true time error, from stats_from_s on
+    double   freq_err_ppb;     // integrator estimate - true offset at pwm0, at the end
+    uint16_t pwm_min, pwm_max;
+} loop_run_t;
+
+static double* phase_log;
+
+static double adev(const double* x, int n, int m)
+{
+    double s   = 0;
+    int    cnt = 0;
+    for (int k = 0; k + 2 * m < n; k++) {
+        const double d = x[k + 2 * m] - 2 * x[k + m] + x[k];
+        s += d * d;
+        cnt++;
+    }
+    return cnt ? sqrt(s / (2.0 * m * m * cnt)) : 0;
+}
+
+// Closed loop: model -> pll -> model. Initial time error 0.3 s.
+static loop_run_t run_loop(const ocxo_sim_params_t* sp, const pll_config_t* cfg, uint64_t seed, double k_factor,
+                           int32_t seconds, int32_t stats_from_s)
+{
+    // Start like after a calibration: K (scaled by k_factor), PWM0 2 ppb off
+    const double   k      = ocxo_sim_slope(sp, sp->pwm0) * k_factor;
+    const uint16_t pwm0   = (uint16_t)lround(sp->pwm0 + 2e-9 / ocxo_sim_slope(sp, sp->pwm0));
+    const int32_t  k_e15  = (int32_t)lround(k * 1e15);
+
+    ocxo_sim_t sim;
+    ocxo_sim_init(&sim, sp, seed, pwm0);
+    ocxo_sim_step_phase(&sim, 300000000000LL);
+    pll_t pll;
+    pll_start(&pll, cfg, k_e15, pwm0);
+
+    loop_run_t r = { 0 };
+    r.lock_s     = -1;
+    r.pwm_min    = 65535;
+    double   sum2 = 0, sum = 0;
+    int      n    = 0;
+    uint16_t pwm  = pwm0;
+    for (int32_t t = 0; t < seconds; t++) {
+        int64_t            phase;
+        const bool         valid = ocxo_sim_tick(&sim, pwm, &phase);
+        const pll_output_t out   = pll_update(&pll, valid, phase);
+        if (out.phase_step_ps != 0) {
+            ocxo_sim_step_phase(&sim, out.phase_step_ps);
+            r.steps++;
+        }
+        pwm = out.pwm;
+        if (pll_state(&pll) == PLL_LOCKED && r.lock_s < 0) r.lock_s = t;
+        if (pll_state(&pll) == PLL_HOLDOVER) r.holdover_s++;
+        if (t >= stats_from_s) {
+            const double x = ocxo_sim_true_phase(&sim) * 1e9;
+            phase_log[n++] = x * 1e-9;
+            sum2 += x * x;
+            sum += x;
+            if (fabs(x) > r.max_true_ns) r.max_true_ns = fabs(x);
+            if (pwm < r.pwm_min) r.pwm_min = pwm;
+            if (pwm > r.pwm_max) r.pwm_max = pwm;
+        }
+    }
+    r.rms_true_ns  = n ? sqrt(sum2 / n) : 0;
+    r.mean_true_ns = n ? sum / n : 0;
+    r.sd_true_ns   = n ? sqrt(sum2 / n - r.mean_true_ns * r.mean_true_ns) : 0;
+    r.adev100      = adev(phase_log, n, 100);
+    r.adev1000     = adev(phase_log, n, 1000);
+    r.freq_err_ppb = (pll_frequency_ppt(&pll) * 1e-12 - ocxo_sim_offset(&sim, pwm0)) * 1e9;
+    return r;
+}
+
+static void print_run(const char* name, const loop_run_t* r)
+{
+    printf("%-26s steps %2d, locked at %5d s, mean %+6.2f sd %5.2f max %6.2f ns, freq err %+6.3f ppb\n", name,
+           r->steps, r->lock_s, r->mean_true_ns, r->sd_true_ns, r->max_true_ns, r->freq_err_ppb);
+}
+
+int main(void)
+{
+    phase_log = malloc(sizeof(double) * 200000);
+    ocxo_sim_params_t sp;
+    pll_config_t      cfg;
+    pll_default_config(&cfg);
+
+    // Theory for the GPS white-PM contribution: sigma_x * sqrt(2 B_L * 1 s),
+    // B_L = (zeta + 1/(4 zeta)) / (2 T); sigma_x includes 4.1 ns capture quantisation
+    const double zeta     = cfg.damping_milli / 1000.0;
+    const double bl       = (zeta + 1 / (4 * zeta)) / (2.0 * cfg.tau_max_s);
+    const double sigma_x  = sqrt(30.0 * 30.0 + 4.12 * 4.12);
+    const double expected = sigma_x * sqrt(2 * bl);
+
+    // Nominal: acquisition from 0.3 s off, then 6 h locked
+    ocxo_sim_default_params(&sp);
+    loop_run_t r = run_loop(&sp, &cfg, 1, 1.03, 30000, 8000);
+    print_run("nominal", &r);
+    // Expected mean: drift * T^2 plus the capture truncation bias
+    // (floor() with sub-tick offset 0.37 reads 0.13 ticks low on average)
+    const double tick_ns    = 1e9 / sp.f0;
+    const double mean_theory = sp.drift_per_s * cfg.tau_max_s * cfg.tau_max_s * 1e9 + 0.13 * tick_ns;
+    printf("%-26s theory: mean %+.2f ns (drift %.2f + capture %.2f), sd %.2f ns (white PM)\n", "", mean_theory,
+           sp.drift_per_s * cfg.tau_max_s * cfg.tau_max_s * 1e9, 0.13 * tick_ns, expected);
+    CHECK_EQ_INT(r.steps, 1);
+    CHECK(r.lock_s > 0 && r.lock_s < 2000); // 3 * (60 + 120 + 240) s of gear shifting
+    CHECK(fabs(r.mean_true_ns - mean_theory) < 1.0);
+    CHECK(r.sd_true_ns < 1.5 * expected && r.sd_true_ns > 0.5 * expected);
+    CHECK(r.max_true_ns < 12);
+    CHECK(fabs(r.freq_err_ppb) < 0.1);
+
+    // Several seeds: no stray steps, always locked
+    for (uint64_t seed = 2; seed <= 6; seed++) {
+        r = run_loop(&sp, &cfg, seed, 1.0, 20000, 8000);
+        CHECK_EQ_INT(r.steps, 1);
+        CHECK(r.lock_s > 0);
+        CHECK(r.max_true_ns < 10);
+    }
+
+    // Negative EFC slope
+    ocxo_sim_default_params(&sp);
+    sp.k_per_lsb = -1e-11;
+    sp.pwm0      = 20000;
+    r            = run_loop(&sp, &cfg, 1, 1.0, 20000, 8000);
+    print_run("negative K", &r);
+    CHECK(r.lock_s > 0);
+    CHECK(r.max_true_ns < 10);
+
+    // Calibration error in K: loop bandwidth shifts, must stay stable
+    ocxo_sim_default_params(&sp);
+    const double kf[] = { 0.6, 0.8, 1.25, 1.6 };
+    for (int i = 0; i < 4; i++) {
+        char name[40];
+        snprintf(name, sizeof(name), "K assumed x%.2f", kf[i]);
+        r = run_loop(&sp, &cfg, 1, kf[i], 20000, 8000);
+        print_run(name, &r);
+        CHECK(r.lock_s > 0);
+        CHECK(r.max_true_ns < 15);
+    }
+
+    // Slow EFC filter
+    const double rcs[] = { 8, 25 };
+    for (int i = 0; i < 2; i++) {
+        ocxo_sim_default_params(&sp);
+        sp.rc_tau_s = rcs[i];
+        char name[40];
+        snprintf(name, sizeof(name), "EFC RC %.0f s", rcs[i]);
+        r = run_loop(&sp, &cfg, 1, 1.0, 20000, 8000);
+        print_run(name, &r);
+        CHECK(r.lock_s > 0);
+        CHECK(r.max_true_ns < 10);
+    }
+
+    // Holdover: 30 min without PPS while locked
+    ocxo_sim_default_params(&sp);
+    sp.dropout_start_s = 10000;
+    sp.dropout_len_s   = 1800;
+    r                  = run_loop(&sp, &cfg, 1, 1.0, 20000, 10000);
+    print_run("holdover 30 min", &r);
+    CHECK_EQ_INT(r.steps, 1); // no re-alignment needed
+    CHECK(r.holdover_s >= 1790 && r.holdover_s <= 1800);
+    CHECK(r.max_true_ns < 100);
+
+    // Single 5 us glitch: ignored
+    ocxo_sim_default_params(&sp);
+    sp.glitch_at_s = 10000;
+    sp.glitch_s    = 5e-6;
+    r              = run_loop(&sp, &cfg, 1, 1.0, 14000, 8000);
+    print_run("5 us glitch", &r);
+    CHECK_EQ_INT(r.steps, 1);
+    CHECK(r.max_true_ns < 10);
+
+    // GPS PPS shifts permanently by 20 us: re-aligned after outlier_max samples
+    ocxo_sim_default_params(&sp);
+    sp.gps_step_at_s = 10000;
+    sp.gps_step_s    = 20e-6;
+    r                = run_loop(&sp, &cfg, 1, 1.0, 20000, 10100);
+    print_run("GPS step 20 us", &r);
+    CHECK_EQ_INT(r.steps, 2);
+    CHECK(r.max_true_ns < 12);
+
+    // 0.4 s receiver step 100 s after start-up, i.e. inside the alignment
+    // hold-off: the loop must hold its frequency (no overflow, UBSan would abort)
+    // and step once the hold-off has passed
+    ocxo_sim_default_params(&sp);
+    sp.gps_step_at_s = 100;
+    sp.gps_step_s    = 0.4;
+    r                = run_loop(&sp, &cfg, 1, 1.0, 12000, 8000);
+    print_run("GPS step 0.4 s in hold-off", &r);
+    CHECK_EQ_INT(r.steps, 2);
+    CHECK(r.lock_s > 0);
+    CHECK(r.max_true_ns < 12);
+
+    // Required PWM outside the range for the first ~15 min (warm-up), then inside:
+    // anti-windup must allow a quick recovery
+    ocxo_sim_default_params(&sp);
+    sp.pwm0         = 60000;
+    sp.warmup_amp   = -1e-7;
+    sp.warmup_tau_s = 1500;
+    // Evaluated from 10000 s: remaining drift 8.5e-14/s, i.e. D*T^2 = 7.6 ns
+    r               = run_loop(&sp, &cfg, 1, 1.0, 25000, 10000);
+    print_run("PWM limit during warm-up", &r);
+    // out of range for about 900 s: initial step plus at most one per 300 s
+    CHECK(r.steps <= 5);
+    CHECK(r.lock_s > 0);
+    CHECK(r.max_true_ns < 20);
+
+    // Isotemp-like warm-up after calibration: 10 ppb decaying with 4 h.
+    // The loop must not cycle between tau_min and tau_max.
+    ocxo_sim_default_params(&sp);
+    sp.warmup_amp   = 1e-8;
+    sp.warmup_tau_s = 14400;
+    r               = run_loop(&sp, &cfg, 1, 1.0, 40000, 4000);
+    print_run("warm-up 10 ppb / 4 h", &r);
+    // drift 7e-13/s: D*T^2 = 63 ns at T = 300 s, the loop stays below gear_down_ps
+    CHECK_EQ_INT(r.steps, 1);
+    CHECK(r.max_true_ns < 200);
+
+    // Final time constant: OCXO with white FM 1e-11 and random-walk FM
+    // (ADEV about 1e-11 at 1 s and rising to ~1e-11 again at 1000 s)
+    printf("\ntau_max sweep (white FM 1e-11, RWFM 5.5e-13/s, PPS 30 ns, 12 h after lock):\n");
+    printf("%8s %10s %10s %10s %12s %12s\n", "tau_max", "mean [ns]", "sd [ns]", "max [ns]", "ADEV(100s)", "ADEV(1000s)");
+    const uint16_t taus[] = { 150, 300, 600, 1200, 2400 };
+    for (int i = 0; i < 5; i++) {
+        ocxo_sim_default_params(&sp);
+        sp.rwfm_sigma = 5.5e-13;
+        pll_config_t c2 = cfg;
+        c2.tau_max_s    = taus[i];
+        r               = run_loop(&sp, &c2, 7, 1.0, 16000 + 43200, 16000);
+        printf("%8u %+10.2f %10.2f %10.2f %12.2e %12.2e%s\n", taus[i], r.mean_true_ns, r.sd_true_ns, r.max_true_ns,
+               r.adev100, r.adev1000,
+               r.lock_s < 0 ? "  (not locked)" : "");
+        CHECK(r.lock_s > 0);
+    }
+
+    free(phase_log);
+    return TEST_RESULT();
+}

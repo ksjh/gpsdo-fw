@@ -38,3 +38,7 @@ target_link_libraries(test_ocxo_sim ocxo_sim)
 add_core_test(calibration ${CORE_DIR}/calibration.c ${CORE_DIR}/linfit.c)
 target_include_directories(test_calibration PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_calibration ocxo_sim)
+
+add_core_test(pll ${CORE_DIR}/pll.c)
+target_include_directories(test_pll PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_pll ocxo_sim)
