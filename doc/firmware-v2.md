@@ -189,10 +189,19 @@ So every unit needs this modification, with the stock internal receiver
 too: PB1 to its own connector on the enclosure, through a buffer (e.g. a
 single-gate LVC driver with series termination for 50 Ω) and ESD
 protection; PB1 itself is a bare 3.3 V MCU pin. The output only steps
-its phase while acquiring (error above 1 µs); a grandmaster should use it
-only while the lock output PA1 is active or the status reports state L
-(H: holdover, the user's decision). The constant delay of the output path
-is compensated with "PPS ofs".
+its phase while acquiring (error above 1 µs). The constant delay of the
+output path is compensated with "PPS ofs".
+
+A user of the PPS (e.g. a grandmaster) also has to know whether it is
+valid: state L (locked), or H (holdover, the user's decision). Neither
+signal for this is accessible on the stock device either:
+
+| Signal | Pins | Use | Modification |
+|---|---|---|---|
+| Disciplined PPS | PB1 | time output | required |
+| Host UART | PA2 (TX), PA3 (RX) | ZQTXT status (state, time error), receiver passthrough, configuration tools | recommended (e.g. a USB-UART inside or a header) |
+| Frequency lock | PA1, active low | lock state as a level, e.g. for a grandmaster host or an LED | optional |
+| GPS lock | PA0, active low | fix and PPS present, LED | optional |
 
 ## Hardware assumptions to check
 
