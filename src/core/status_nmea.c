@@ -61,6 +61,10 @@ size_t status_build(char* out, size_t size, unsigned text_id, const status_repor
             snprintf(text, sizeof(text), "O=%lu;R=%lu;E=%lu;M=%lu", (unsigned long)r->outliers,
                      (unsigned long)r->resyncs, (unsigned long)r->nmea_errors, (unsigned long)r->missing_pps);
             break;
+        case STATUS_QERR_TEXT_ID:
+            snprintf(text, sizeof(text), "QS=%d;QE=%ld;QC=%lu;QA=%lu", r->qerr_sign, (long)r->qerr_last_ps,
+                     (unsigned long)r->qerr_corrected, (unsigned long)r->qerr_alarms);
+            break;
         default:
             return 0;
     }

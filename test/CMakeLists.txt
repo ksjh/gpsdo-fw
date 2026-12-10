@@ -51,3 +51,9 @@ add_core_test(quadrature ${CORE_DIR}/quadrature.c)
 add_core_test(settings ${CORE_DIR}/settings.c)
 
 add_core_test(status ${CORE_DIR}/status_nmea.c ${CORE_DIR}/host_filter.c ${CORE_DIR}/nmea.c ${CORE_DIR}/fmt.c)
+
+add_core_test(ubx ${CORE_DIR}/ubx.c ${CORE_DIR}/gnss_demux.c)
+
+add_core_test(qerr ${CORE_DIR}/qerr.c ${CORE_DIR}/pll.c)
+target_include_directories(test_qerr PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_qerr ocxo_sim)

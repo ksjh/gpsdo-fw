@@ -49,6 +49,7 @@ typedef struct {
     double            x;     // true time error [s]
     double            saw_phase;
     double            y_rw;  // random-walk FM state
+    double            last_saw_s; // saw-tooth error of the last pulse
     uint64_t          rng;
 } ocxo_sim_t;
 
@@ -65,6 +66,10 @@ bool ocxo_sim_tick(ocxo_sim_t* s, uint16_t pwm, int64_t* phase_ps);
 // Shifts the local timescale (what the firmware does when the loop requests
 // a phase step); phase_ps is added to all following phase measurements.
 void ocxo_sim_step_phase(ocxo_sim_t* s, int64_t phase_ps);
+
+// Saw-tooth error contained in the last returned phase [s] (what a timing
+// receiver reports as qErr, up to its sign convention)
+double ocxo_sim_last_sawtooth(const ocxo_sim_t* s);
 
 // True time error of the local timescale against the GPS PPS, without PPS noise [s]
 double ocxo_sim_true_phase(const ocxo_sim_t* s);

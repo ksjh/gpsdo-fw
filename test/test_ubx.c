@@ -1,0 +1,137 @@
+#include "core/gnss_demux.h"
+#include "core/ubx.h"
+#include "test.h"
+
+// Feeds bytes; counts events and keeps the last line / frame
+static int lines, frames;
+static char last_line[GNSS_LINE_MAX];
+static ubx_parser_t last_frame;
+
+static void feed(gnss_demux_t* d, const uint8_t* b, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        const demux_event_t e = gnss_demux_byte(d, b[i]);
+        if (e == DEMUX_LINE) {
+            lines++;
+            strcpy(last_line, d->line);
+        } else if (e == DEMUX_UBX) {
+            frames++;
+            last_frame = d->ubx;
+        }
+    }
+}
+
+static void feed_str(gnss_demux_t* d, const char* s) { feed(d, (const uint8_t*)s, strlen(s)); }
+
+int main(void)
+{
+    uint8_t buf[64];
+    size_t  n;
+
+    // Known frame: MON-VER poll is B5 62 0A 04 00 00 0E 34
+    n = ubx_build_poll_mon_ver(buf, sizeof(buf));
+    CHECK_EQ_INT(n, 8);
+    const uint8_t monver[] = { 0xB5, 0x62, 0x0A, 0x04, 0x00, 0x00, 0x0E, 0x34 };
+    CHECK(memcmp(buf, monver, 8) == 0);
+
+    // CFG-MSG enabling TIM-TP: B5 62 06 01 03 00 0D 01 01 19 69
+    n = ubx_build_enable_tim_tp_m8(buf, sizeof(buf));
+    const uint8_t cfgmsg[] = { 0xB5, 0x62, 0x06, 0x01, 0x03, 0x00, 0x0D, 0x01, 0x01, 0x19, 0x69 };
+    CHECK_EQ_INT(n, sizeof(cfgmsg));
+    CHECK(memcmp(buf, cfgmsg, n) == 0);
+
+    // CFG-VALSET with key 0x2091017E, value 1
+    n = ubx_build_enable_tim_tp_valset(buf, sizeof(buf));
+    CHECK_EQ_INT(n, 17);
+    CHECK(buf[2] == 0x06 && buf[3] == 0x8A && buf[4] == 9);
+    CHECK(buf[10] == 0x7E && buf[11] == 0x01 && buf[12] == 0x91 && buf[13] == 0x20 && buf[14] == 1);
+
+    // Real TIM-TP from a NEO-M8T (time-nuts, May 2018): qErr -10521 ps, week 2002
+    const uint8_t tp_payload[16] = { 0xf0, 0xfb, 0x55, 0x09, 0x00, 0x00, 0x00, 0x00,
+                                     0xe7, 0xd6, 0xff, 0xff, 0xd2, 0x07, 0x0a, 0x00 };
+    uint8_t       tp[32];
+    const size_t  tp_len = ubx_build(tp, sizeof(tp), UBX_CLASS_TIM, UBX_ID_TIM_TP, tp_payload, 16);
+
+    // Interleaved stream: NMEA, TIM-TP, NMEA
+    gnss_demux_t d;
+    gnss_demux_init(&d);
+    feed_str(&d, "$GNGGA,000000.000,,,,,0,00,25.5,,,,,,*7A\r\n");
+    CHECK(gnss_demux_idle(&d));
+    feed(&d, tp, tp_len - 1);
+    CHECK(!gnss_demux_idle(&d)); // inside the frame: no insertion here
+    feed(&d, tp + tp_len - 1, 1);
+    CHECK(gnss_demux_idle(&d));
+    feed_str(&d, "$GPTXT,01,01,02,HW UBX-G60xx 00040007*72\r\n");
+    CHECK_EQ_INT(lines, 2);
+    CHECK_EQ_INT(frames, 1);
+    CHECK_EQ_STR(last_line, "$GPTXT,01,01,02,HW UBX-G60xx 00040007*72");
+
+    ubx_tim_tp_t t;
+    CHECK(ubx_decode_tim_tp(&last_frame, &t));
+    CHECK_EQ_INT(t.tow_ms, 156630000);
+    CHECK_EQ_INT(t.qerr_ps, -10521);
+    CHECK_EQ_INT(t.week, 2002);
+    CHECK(t.qerr_valid);
+
+    // qErrInvalid (flags bit 4)
+    uint8_t p2[16];
+    memcpy(p2, tp_payload, 16);
+    p2[14] = 0x1a;
+    n = ubx_build(buf, sizeof(buf), UBX_CLASS_TIM, UBX_ID_TIM_TP, p2, 16);
+    feed(&d, buf, n);
+    CHECK(ubx_decode_tim_tp(&last_frame, &t) && !t.qerr_valid);
+
+    // A frame whose payload contains '\n' and '$' does not produce lines
+    const uint8_t tricky_payload[4] = { '$', '\n', 'G', '\n' };
+    n = ubx_build(buf, sizeof(buf), 0x01, 0x02, tricky_payload, 4);
+    lines = frames = 0;
+    feed(&d, buf, n);
+    CHECK_EQ_INT(lines, 0);
+    CHECK_EQ_INT(frames, 1);
+
+    // Corrupted checksum: no frame, stream resynchronises on the next line
+    n = ubx_build(buf, sizeof(buf), UBX_CLASS_TIM, UBX_ID_TIM_TP, tp_payload, 16);
+    buf[n - 1] ^= 0xFF;
+    lines = frames = 0;
+    feed(&d, buf, n);
+    feed_str(&d, "$GNGGA,000000.000,,,,,0,00,25.5,,,,,,*7A\r\n");
+    CHECK_EQ_INT(frames, 0);
+    CHECK_EQ_INT(lines, 1);
+    CHECK_EQ_INT(d.ubx_errors, 1);
+
+    // UBX frame interrupting a broken NMEA line: line dropped, frame kept
+    lines = frames = 0;
+    feed_str(&d, "$GNGGA,0000");
+    feed(&d, tp, tp_len);
+    feed_str(&d, "$GPTXT,01,01,02,HW UBX-G60xx 00040007*72\r\n");
+    CHECK_EQ_INT(frames, 1);
+    CHECK_EQ_INT(lines, 1);
+
+    // Oversized frame (200 bytes payload): skipped, stays in sync
+    uint8_t big[220];
+    uint8_t big_payload[200];
+    memset(big_payload, 0x42, sizeof(big_payload));
+    n     = ubx_build(big, sizeof(big), 0x01, 0x07, big_payload, 200);
+    lines = frames = 0;
+    feed(&d, big, n);
+    feed(&d, tp, tp_len);
+    CHECK_EQ_INT(frames, 1); // only the TIM-TP
+
+    // MON-VER with timing firmware extension
+    uint8_t mv[100];
+    memset(mv, 0, sizeof(mv));
+    memcpy(mv, "ROM CORE 3.01 (107888)", 22);
+    memcpy(mv + 30, "00080000", 8);
+    memcpy(mv + 40, "FWVER=TIM 1.10", 14);
+    memcpy(mv + 70, "PROTVER=22.00", 13);
+    uint8_t frame[120];
+    n = ubx_build(frame, sizeof(frame), UBX_CLASS_MON, UBX_ID_MON_VER, mv, 100);
+    feed(&d, frame, n);
+    CHECK(ubx_mon_ver_is_timing(&last_frame));
+    memcpy(mv + 40, "FWVER=SPG 3.01", 14);
+    n = ubx_build(frame, sizeof(frame), UBX_CLASS_MON, UBX_ID_MON_VER, mv, 100);
+    feed(&d, frame, n);
+    CHECK(!ubx_mon_ver_is_timing(&last_frame));
+
+    return TEST_RESULT();
+}

@@ -110,7 +110,8 @@ bool ocxo_sim_tick(ocxo_sim_t* s, uint16_t pwm, int64_t* phase_ps)
     if (p->sawtooth_s > 0) {
         s->saw_phase += p->sawtooth_rate;
         s->saw_phase -= floor(s->saw_phase);
-        meas += p->sawtooth_s * (s->saw_phase - 0.5);
+        s->last_saw_s = p->sawtooth_s * (s->saw_phase - 0.5);
+        meas += s->last_saw_s;
     }
 
     // Capture: counter value is quantised to 1/f0
@@ -128,3 +129,5 @@ double ocxo_sim_true_phase(const ocxo_sim_t* s)
     const int32_t            sec = (int32_t)lround(s->t);
     return s->x - ((p->gps_step_at_s >= 0 && sec >= p->gps_step_at_s) ? p->gps_step_s : 0);
 }
+
+double ocxo_sim_last_sawtooth(const ocxo_sim_t* s) { return s->last_saw_s; }

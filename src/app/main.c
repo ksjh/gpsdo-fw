@@ -98,6 +98,7 @@ void app_settings_changed(void)
     timebase_set_contrast(app.settings.contrast);
     timebase_set_output_offset(pps_offset_ticks());
     gnss_set_display(app.settings.utc_offset_h, app.settings.date_format);
+    gnss_set_qerr_mode(app.settings.qerr_mode);
     request_save();
 }
 
@@ -210,6 +211,7 @@ static void feed(bool valid, int64_t phase_ps)
                 const int64_t ticks = ts_ps_to_ticks(out.phase_step_ps);
                 ts_tracker_step(&tracker, ticks);
                 timebase_step(ticks);
+                qerr_gap(gnss_qerr()); // the phase difference across the step is meaningless
             }
             set_pwm(out.pwm);
             update_lock_history();
@@ -266,6 +268,11 @@ static void send_status(void)
     r.resyncs     = app.timebase_resyncs;
     r.nmea_errors = g->errors;
     r.missing_pps = app.missing_pps;
+    const qerr_t* q  = gnss_qerr();
+    r.qerr_sign      = q->sign;
+    r.qerr_last_ps   = q->last_q_ps;
+    r.qerr_corrected = q->corrected;
+    r.qerr_alarms    = q->pairing_alarms;
 
     if (status_count % ID_PERIOD_S == 0) {
         send_id();
@@ -274,6 +281,9 @@ static void send_status(void)
     if (status_build(s, sizeof(s), STATUS_MAIN_TEXT_ID, &r)) gnss_host_send(s);
     if (status_build(s, sizeof(s), STATUS_GNSS_TEXT_ID, &r)) gnss_host_send(s);
     if (status_count % DIAG_PERIOD_S == 0 && status_build(s, sizeof(s), STATUS_DIAG_TEXT_ID, &r)) gnss_host_send(s);
+    if (status_count % DIAG_PERIOD_S == 0 && g->tim_tp > 0 && status_build(s, sizeof(s), STATUS_QERR_TEXT_ID, &r)) {
+        gnss_host_send(s);
+    }
     status_count++;
 }
 
@@ -289,8 +299,17 @@ static void process_pps(void)
         }
         last_capture_ms      = system_ms();
         app.timebase_resyncs = tracker.resyncs;
-        app.phase_ps         = ts_ticks_to_ps(ticks);
+        app.phase_raw_ps     = ts_ticks_to_ps(ticks);
         const bool valid     = gnss_has_fix(FIX_MAX_AGE_MS);
+
+        // Receiver granularity (saw-tooth) from u-blox TIM-TP: paired by the
+        // capture time, applied once the corrector has found the sign
+        qerr_t* q = gnss_qerr();
+        if (r == TS_FIRST || seconds > 1u) {
+            qerr_gap(q);
+        }
+        app.phase_ps = (app.settings.qerr_mode == QERR_MODE_AUTO) ? qerr_apply(q, raw.ms, app.phase_raw_ps)
+                                                                 : app.phase_raw_ps;
 
         if (r == TS_FIRST && app.mode == MODE_CALIBRATING) {
             // Phase continuity lost: the calibration cannot use this run
@@ -353,6 +372,7 @@ int main(void)
     timebase_set_output_offset(pps_offset_ticks());
     gnss_init(app.settings.gps_baud);
     gnss_set_display(app.settings.utc_offset_h, app.settings.date_format);
+    gnss_set_qerr_mode(app.settings.qerr_mode);
     ts_tracker_reset(&tracker);
     ui_init();
 

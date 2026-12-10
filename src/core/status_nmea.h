@@ -10,10 +10,13 @@
  *   91  every second: S=<state>;X=<time error ns>;F=<frequency ppb>;P=<pwm>;T=<tau s>
  *   92  every second: N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>
  *   93  every 10 s:   O=<PPS outliers>;R=<timebase resyncs>;E=<NMEA errors>;M=<missing PPS s>
+ *   94  every 10 s, only once u-blox TIM-TP messages have been received:
+ *       QS=<qErr sign in use: 1 phase-qErr, -1 phase+qErr, 0 none>;QE=<last qErr ps>;
+ *       QC=<corrected PPS samples>;QA=<pairing alarms>
  * States: W wait for GPS, C calibrating, A acquire, T tracking, L locked, H holdover.
  * Values are separated by ';' because ',' is the NMEA field delimiter.
  * A program should interpret 91..93 only after it has seen ID=ksjh/gpsdo-fw
- * in a 90 sentence on the same port; PROTO changes only if keys change
+ * in a 90 sentence on the same port (91..94); PROTO changes only if keys change
  * meaning (new keys may be added within the same PROTO).
  *
  * Query: "$ttZQQ,TXT*hh" (NMEA query sentence: any talker tt asks listener
@@ -34,6 +37,7 @@
 #define STATUS_MAIN_TEXT_ID 91
 #define STATUS_GNSS_TEXT_ID 92
 #define STATUS_DIAG_TEXT_ID 93
+#define STATUS_QERR_TEXT_ID 94
 
 typedef struct {
     char     state;      // W C A T L H
@@ -49,6 +53,10 @@ typedef struct {
     uint32_t resyncs;
     uint32_t nmea_errors;
     uint32_t missing_pps;
+    int8_t   qerr_sign;
+    int32_t  qerr_last_ps;
+    uint32_t qerr_corrected;
+    uint32_t qerr_alarms;
 } status_report_t;
 
 // Wraps text into a TXT sentence; returns its length, or 0 if the text is

@@ -9,7 +9,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { GNSS_MODEL_UNKNOWN, GNSS_MODEL_ATGM336H, GNSS_MODEL_NEO6M, GNSS_MODEL_NEOM9N } gnss_model_t;
+#include "core/qerr.h"
+
+typedef enum { GNSS_MODEL_UNKNOWN, GNSS_MODEL_ATGM336H, GNSS_MODEL_NEO6M, GNSS_MODEL_NEOM9N, GNSS_MODEL_UBLOX } gnss_model_t;
 
 typedef struct {
     uint8_t      fix_quality;  // from GGA, 0 = no fix
@@ -28,6 +30,12 @@ typedef struct {
     uint32_t     sentences;
     uint32_t     errors;           // framing/checksum errors
     gnss_model_t model;
+    // u-blox binary protocol
+    bool         ubx_seen;      // any valid UBX frame received
+    bool         ubx_timing;    // MON-VER names timing firmware (FWVER=TIM)
+    uint32_t     tim_tp;        // TIM-TP messages received
+    uint32_t     last_tim_tp_ms;
+    uint32_t     ubx_errors;    // UBX checksum errors
 } gnss_status_t;
 
 void                 gnss_init(uint32_t baud);
@@ -45,5 +53,11 @@ const char*          gnss_model_name(gnss_model_t m);
 bool gnss_host_send(const char* sentence);
 // True once per received "$ttZQQ,TXT" query from the host
 bool gnss_take_id_query(void);
+
+// u-blox TIM-TP handling. With auto the receiver is probed (MON-VER) and
+// TIM-TP output is enabled on u-blox receivers; TIM-TP data always go to
+// the qErr corrector, which the caller applies to the PPS phase.
+void    gnss_set_qerr_mode(uint8_t mode);
+qerr_t* gnss_qerr(void);
 
 #endif

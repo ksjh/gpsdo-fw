@@ -15,6 +15,8 @@ src/core/   hardware-independent, host-tested (test/)
   timescale     phase from 16-bit captures, output arming plan
   quadrature    encoder decoding
   settings      CRC records in two flash pages
+  gnss_demux, ubx, qerr   NMEA/UBX stream split, UBX frames, TIM-TP
+                          sawtooth (qErr) correction
 src/hw/     CMSIS drivers: system (clock, SysTick), gpio, timebase,
             uart, flash, lcd, input
 src/app/    main (state machine), gnss, ui
@@ -37,7 +39,7 @@ test/       host tests and the OCXO/GPS simulation model
 
 Turn to switch status screens: time, date (both with state), lock history
 (time locked or in holdover, number of lock losses), frequency and PWM,
-time error and loop time constant, satellites and HDOP, diagnostics,
+time error and loop time constant, u-blox qErr, satellites and HDOP, diagnostics,
 latitude, longitude, locator, altitude, calibration, version and uptime,
 unit ID.
 
@@ -48,7 +50,7 @@ PPS (all since start-up).
 Click opens the menu. Main level: UTC offset, date format, contrast,
 "Advanced", exit. Advanced: PPS output offset (ns, for cable and input
 delays), final loop time constant, GPS baud rate, status output on/off,
-recalibration, back. Click edits/applies (and saves), a long press anywhere
+qErr correction (Auto/Off), recalibration, back. Click edits/applies (and saves), a long press anywhere
 returns to the time screen.
 
 ## Status output on the host port
@@ -65,6 +67,7 @@ sentence is used instead:
 | 91 | every second | `S=<state>;X=<time error ns>;F=<frequency ppb>;P=<PWM>;T=<tau s>` |
 | 92 | every second | `N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>` |
 | 93 | every 10 s | `O=<outliers>;R=<resyncs>;E=<NMEA errors>;M=<missing PPS s>` |
+| 94 | every 10 s, with TIM-TP only | `QS=<sign 1/-1/0>;QE=<last qErr ps>;QC=<corrected samples>;QA=<pairing alarms>` |
 
 States: W wait for GPS, C calibrating, A acquire, T tracking, L locked,
 H holdover. X is the measured time error of the local timescale against the
@@ -79,7 +82,7 @@ $ZQTXT,01,01,92,N=12;Q=1;L=3600;H=0*7F
 $ZQTXT,01,01,93,O=3;R=0;E=7;M=42*45
 ```
 
-A program should interpret 91..93 only after it has seen
+A program should interpret 91..94 only after it has seen
 `ID=ksjh/gpsdo-fw` on the same port. New keys may be added within the same
 `PROTO`; `PROTO` changes when existing keys change meaning. The NMEA query
 `$CCZQQ,TXT*2E` (any talker in place of `CC`) is answered with sentence 90
@@ -96,6 +99,66 @@ higher baud rate is advisable.
 `tools/gpsdo_log.py` identifies the firmware and writes one CSV row per
 second (`--query` asks for the identification instead of waiting up to 60 s;
 `--selftest` checks the parser without hardware).
+
+## u-blox timing receivers (qErr)
+
+A u-blox receiver puts its PPS edge on its own clock grid (about 20 ns on
+M8T-class receivers) and reports, in UBX-TIM-TP, the quantisation error
+`qErr` of the *next* pulse in ps. Subtracting it removes the sawtooth.
+
+- Stream: `gnss_demux` separates NMEA lines from binary UBX frames on the
+  receiver port. Everything is still passed through to the host; own ZQTXT
+  sentences are inserted only between complete lines/frames.
+- Configuration (qErr "Auto"): 2 s after the first NMEA sentence the
+  firmware polls UBX-MON-VER (up to 3 times). On a u-blox receiver (UBX
+  answer or "UBX" in a TXT sentence) it enables TIM-TP with CFG-MSG
+  (u-blox 6–8) and CFG-VALSET `CFG-MSGOUT-UBX_TIM_TP_UART1` (u-blox 9/10,
+  RAM layer). The receiver rejects the one it does not know. If TIM-TP
+  stops for 10 s (receiver reset), it is enabled again. Nothing is sent
+  while a host tool has talked to the receiver within the last 0.5 s.
+  Receivers configured externally to send TIM-TP work without this.
+- Pairing: a TIM-TP is used for the first PPS captured 0–1.5 s after its
+  reception (capture time from the PPS interrupt).
+- Sign: u-blox does not document whether qErr is to be added or
+  subtracted for a given PPS edge (and it may depend on the timing mode),
+  so it is determined from the data. Every 60 matched seconds, the variance
+  of the 1 s phase changes is compared for phase, phase − qErr and
+  phase + qErr, and for qErr shifted by one second in both directions. A
+  sign is adopted when it halves the variance compared with the other
+  sign, beats no correction and beats the shifted pairings by 20 %. It is
+  dropped when correcting makes a window more than 10 % worse than not
+  correcting, or when a shifted pairing fits better (`QA` counts those
+  windows; a rising count means pairing by time does not work with this
+  receiver/baud rate). `QS=0`/`S+0` means no correction.
+- Display (qErr screen): `q<ns>` last qErr; `S+1`/`S-1`/`S+0` sign in use,
+  `?` pairing alarm in the last window, `T` timing firmware (MON-VER
+  `FWVER=TIM`); `no TP` without TIM-TP messages.
+
+Limits:
+
+- **Capture resolution.** TIM1 captures with 14.3 ns resolution (70 MHz),
+  which is of the same order as the M8T sawtooth. Once qErr is removed, the
+  capture quantisation itself becomes a hanging bridge whenever the
+  receiver sawtooth moves slowly. In the simulation (21 ns sawtooth, 2 ns
+  other PPS noise, 4 seeds) the sd of the true time error is:
+
+  | sawtooth period | T | 70 MHz capture | 100 ps capture |
+  |---|---|---|---|
+  | 2.7 s | 60 s | 0.56 → 0.53 ns | 0.30 → 0.27 ns |
+  | 73 s | 60 s | 1.33 → 0.69 ns | 1.43 → 0.27 ns |
+  | 73 s | 300 s | 0.35 → 0.25 ns | 0.32 → 0.15 ns |
+  | 333 s | 60 s | 4.69 → 3.80 ns | 5.90 → 0.37 ns |
+  | 333 s | 300 s | 1.17 → 1.21 ns | 1.26 → 0.17 ns |
+
+  With very slow sawtooth and 70 MHz capture, 60 s windows contain too
+  little evidence to choose a sign; the correction then stays off. A finer
+  capture (TDC) would make the qErr correction fully effective.
+- Hardware: the PPS must arrive at PA8 as 3.3 V logic; the receiver port
+  (USART3) needs TTL levels (an RS-232 receiver needs a MAX3232 or similar).
+  TIM-TP is enabled on UART1 for u-blox 9/10; a receiver connected via its
+  UART2 needs the matching key. The receiver's timing mode (survey-in or
+  fixed position) is not configured by this firmware. The PPS of a
+  timing receiver must be aligned to the top of the second (default).
 
 ## Hardware assumptions to check
 

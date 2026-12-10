@@ -20,6 +20,8 @@
 
 #define SETTINGS_VERSION 2
 
+enum { QERR_MODE_AUTO = 0, QERR_MODE_OFF = 1 };
+
 typedef struct {
     // Calibration result
     int32_t  k_e15;
@@ -34,7 +36,7 @@ typedef struct {
     uint32_t gps_baud;
     uint16_t tau_max_s;      // final PLL time constant
     uint8_t  status_output;  // ZQTXT status sentences on the host port (0/1)
-    uint8_t  reserved;
+    uint8_t  qerr_mode;      // u-blox TIM-TP qErr: 0 auto (configure, detect sign), 1 off
 } settings_t;
 
 #define SETTINGS_HEADER_SIZE 16u // magic, sequence, version, length

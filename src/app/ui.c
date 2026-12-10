@@ -21,6 +21,7 @@ enum {
     SCR_LOCK,
     SCR_FREQ,
     SCR_PHASE,
+    SCR_QERR,
     SCR_GPS,
     SCR_DIAG,
     SCR_LAT,
@@ -43,6 +44,7 @@ typedef enum {
     I_TAU,
     I_BAUD,
     I_STATUS,
+    I_QERR,
     I_RECAL,
     I_BACK,
 } item_t;
@@ -50,11 +52,11 @@ typedef enum {
 static const char* const item_names[] = {
     [I_UTC] = "UTC ofs", [I_DATE] = "Date",    [I_CONTRAST] = "Contrst", [I_ADVANCED] = "Advanced",
     [I_EXIT] = "Exit",   [I_PPS_OFS] = "PPS ofs", [I_TAU] = "Tau max", [I_BAUD] = "GPS bd",
-    [I_STATUS] = "Status", [I_RECAL] = "Recal", [I_BACK] = "Back",
+    [I_STATUS] = "Status", [I_QERR] = "qErr", [I_RECAL] = "Recal", [I_BACK] = "Back",
 };
 
 static const item_t level_main[]     = { I_UTC, I_DATE, I_CONTRAST, I_ADVANCED, I_EXIT };
-static const item_t level_advanced[] = { I_PPS_OFS, I_TAU, I_BAUD, I_STATUS, I_RECAL, I_BACK };
+static const item_t level_advanced[] = { I_PPS_OFS, I_TAU, I_BAUD, I_STATUS, I_QERR, I_RECAL, I_BACK };
 
 static const char* const date_names[5] = { "dd/mm/yy", "mm/dd/yy", "yy/mm/dd", "dd.mm.yy", "yy-mm-dd" };
 static const uint16_t    tau_values[]  = { 60, 120, 300, 600, 1200, 2400, 3600 };
@@ -183,6 +185,29 @@ static void draw_status(void)
                 snprintf(r1, sizeof(r1), "T-");
             }
             break;
+        case SCR_QERR: {
+            // u-blox TIM-TP granularity: last qErr in ns, sign in use
+            // (S0 = still detecting / not helping), T = timing firmware
+            const qerr_t* q      = gnss_qerr();
+            const bool    recent = g->tim_tp > 0 && system_ms() - g->last_tim_tp_ms < 3000u;
+            if (recent) {
+                int32_t v = q->last_q_ps / 100; // 0.1 ns
+                if (v > 999) v = 999;
+                if (v < -999) v = -999;
+                fmt_fixed(t, sizeof(t), v, 1);
+                snprintf(r0, sizeof(r0), "q%sns", t);
+            } else {
+                snprintf(r0, sizeof(r0), "qErr -");
+            }
+            if (app.settings.qerr_mode == QERR_MODE_OFF) {
+                snprintf(r1, sizeof(r1), "Off");
+            } else if (!recent) {
+                snprintf(r1, sizeof(r1), "no TP");
+            } else {
+                snprintf(r1, sizeof(r1), "S%+d%s%s", q->sign, q->pairing_suspect ? "?" : "", g->ubx_timing ? " T" : "");
+            }
+            break;
+        }
         case SCR_GPS:
             snprintf(r0, sizeof(r0), "Sat%2u Q%u", g->sats, g->fix_quality);
             if (g->hdop_valid) {
@@ -290,6 +315,9 @@ static void edit_value(int d)
         case I_STATUS:
             edit.status_output = !edit.status_output;
             break;
+        case I_QERR:
+            edit.qerr_mode = edit.qerr_mode == QERR_MODE_AUTO ? QERR_MODE_OFF : QERR_MODE_AUTO;
+            break;
         case I_RECAL:
             recal_yes = !recal_yes;
             break;
@@ -311,6 +339,7 @@ static void draw_menu(void)
         case I_TAU:      snprintf(r1, sizeof(r1), "%us", s->tau_max_s); break;
         case I_BAUD:     snprintf(r1, sizeof(r1), "%lu", (unsigned long)s->gps_baud); break;
         case I_STATUS:   snprintf(r1, sizeof(r1), "%s", s->status_output ? "On" : "Off"); break;
+        case I_QERR:     snprintf(r1, sizeof(r1), "%s", s->qerr_mode == QERR_MODE_AUTO ? "Auto" : "Off"); break;
         case I_RECAL:    snprintf(r1, sizeof(r1), "%s", editing ? (recal_yes ? "Yes?" : "No") : ""); break;
         case I_ADVANCED: snprintf(r1, sizeof(r1), ">"); break;
         default:         break;

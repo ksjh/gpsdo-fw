@@ -16,6 +16,7 @@ void settings_defaults(settings_t* s)
     s->gps_baud      = 9600;
     s->tau_max_s     = 300;
     s->status_output = 1;
+    s->qerr_mode     = QERR_MODE_AUTO;
 }
 
 bool settings_sanitize(settings_t* s)
@@ -37,6 +38,7 @@ bool settings_sanitize(settings_t* s)
         gps_baud);
     FIX(s->tau_max_s >= 60 && s->tau_max_s <= 4000, tau_max_s);
     FIX(s->status_output <= 1, status_output);
+    FIX(s->qerr_mode <= QERR_MODE_OFF, qerr_mode);
     if (s->cal_valid && s->k_e15 == 0) {
         s->cal_valid = 0;
         changed      = true;

@@ -90,6 +90,9 @@ add_executable(gpsdo2
     src/core/timescale.c
     src/core/status_nmea.c
     src/core/host_filter.c
+    src/core/ubx.c
+    src/core/gnss_demux.c
+    src/core/qerr.c
     lib/stm32/startup_stm32f103xb.s
     lib/stm32/Core/Src/system_stm32f1xx.c
 )

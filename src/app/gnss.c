@@ -2,27 +2,45 @@
 
 #include "core/display_clock.h"
 #include "core/fmt.h"
+#include "core/gnss_demux.h"
 #include "core/host_filter.h"
 #include "core/locator.h"
 #include "core/nmea.h"
+#include "core/settings.h"
 #include "core/status_nmea.h"
+#include "core/ubx.h"
 #include "hw/system.h"
 #include "hw/uart.h"
 
 #include <string.h>
 
-#define LINE_MAX         128 // NMEA allows 82 characters
 #define RECONFIGURE_MS   10000u
+
+// u-blox probing and TIM-TP configuration (qErr mode auto)
+#define PROBE_START_MS     2000u  // after the first sentence: receiver is up
+#define PROBE_INTERVAL_MS  3000u
+#define PROBE_TRIES        3u
+#define ENABLE_INTERVAL_MS 5000u
+#define ENABLE_TRIES       3u
+#define TIM_TP_LOST_MS     10000u // re-enable after this (receiver reset)
+#define HOST_QUIET_MS      500u   // no own commands while a host tool talks
 
 static gnss_status_t   st;
 static display_clock_t clock;
 static int8_t          utc_offset_h;
 static uint8_t         date_format;
 static uint32_t        baud_rate;
-static char            line[LINE_MAX];
-static uint16_t        line_len;
-static bool            line_overflow;
+static gnss_demux_t    demux;
 static uint32_t        last_reconfigure_ms;
+
+static qerr_t   qerr;
+static uint8_t  qerr_mode;
+static uint32_t first_sentence_ms;
+static uint8_t  probe_tries;
+static uint32_t last_probe_ms;
+static uint8_t  enable_tries;
+static uint32_t last_enable_ms;
+static uint32_t last_host_rx_ms;
 
 // Sentences of our own for the host, inserted between receiver sentences
 #define HOST_QUEUE 6
@@ -41,7 +59,13 @@ void gnss_init(uint32_t baud)
     uart_init(UART_HOST, baud);
     last_reconfigure_ms = system_ms();
     host_filter_init(&host_filter);
+    gnss_demux_init(&demux);
+    qerr_init(&qerr);
 }
+
+void gnss_set_qerr_mode(uint8_t mode) { qerr_mode = mode; }
+
+qerr_t* gnss_qerr(void) { return &qerr; }
 
 bool gnss_host_send(const char* sentence)
 {
@@ -93,6 +117,7 @@ const char* gnss_model_name(gnss_model_t m)
         case GNSS_MODEL_ATGM336H: return "ATGM336H";
         case GNSS_MODEL_NEO6M:    return "NEO-6M";
         case GNSS_MODEL_NEOM9N:   return "NEO-M9N";
+        case GNSS_MODEL_UBLOX:    return "u-blox";
         default:                  return "unknown";
     }
 }
@@ -170,9 +195,10 @@ static void detect_model(const char* text)
     if (strstr(text, "AT6558F-5N")) st.model = GNSS_MODEL_ATGM336H;
     else if (strstr(text, "HW UBX-G")) st.model = GNSS_MODEL_NEO6M;
     else if (strstr(text, "HW UBX 9")) st.model = GNSS_MODEL_NEOM9N;
+    else if (strstr(text, "UBX")) st.model = GNSS_MODEL_UBLOX; // other u-blox, e.g. "HW UBX-M80xx"
 }
 
-static void parse_line(void)
+static void parse_line(char* line) // split in place: the demux is done with it
 {
     nmea_sentence_t s;
     if (nmea_split(line, &s) != NMEA_OK) {
@@ -181,6 +207,9 @@ static void parse_line(void)
     }
     st.sentences++;
     st.last_sentence_ms = system_ms();
+    if (first_sentence_ms == 0) {
+        first_sentence_ms = st.last_sentence_ms | 1u; // 0 means "none yet"
+    }
 
     nmea_gga_t  gga;
     nmea_rmc_t  rmc;
@@ -195,6 +224,64 @@ static void parse_line(void)
     }
 }
 
+static void handle_ubx(const ubx_parser_t* f)
+{
+    st.ubx_seen = true;
+    if (st.model == GNSS_MODEL_UNKNOWN) {
+        st.model = GNSS_MODEL_UBLOX;
+    }
+    ubx_tim_tp_t tp;
+    if (ubx_decode_tim_tp(f, &tp)) {
+        st.tim_tp++;
+        st.last_tim_tp_ms = system_ms();
+        enable_tries      = 0;
+        qerr_on_tim_tp(&qerr, st.last_tim_tp_ms, tp.qerr_ps, tp.qerr_valid);
+    } else if (f->cls == UBX_CLASS_MON && f->id == UBX_ID_MON_VER) {
+        st.ubx_timing = ubx_mon_ver_is_timing(f);
+    }
+}
+
+static void send_to_receiver(const uint8_t* frame, size_t len)
+{
+    if (len > 0 && uart_tx_free(UART_GPS) >= len) {
+        uart_write(UART_GPS, frame, len);
+    }
+}
+
+// Probes for a u-blox receiver and enables TIM-TP on it. Configuration goes
+// to the RAM layer only, so a receiver reset loses it: TIM-TP missing for a
+// while triggers new attempts.
+static void configure_ublox(uint32_t now)
+{
+    if (qerr_mode != QERR_MODE_AUTO || first_sentence_ms == 0 || now - first_sentence_ms < PROBE_START_MS ||
+        now - last_host_rx_ms < HOST_QUIET_MS) {
+        return;
+    }
+    uint8_t    frame[24];
+    const bool ublox = st.ubx_seen || st.model == GNSS_MODEL_NEO6M || st.model == GNSS_MODEL_NEOM9N ||
+                       st.model == GNSS_MODEL_UBLOX;
+    if (!ublox) {
+        if (probe_tries < PROBE_TRIES && now - last_probe_ms >= PROBE_INTERVAL_MS) {
+            send_to_receiver(frame, ubx_build_poll_mon_ver(frame, sizeof(frame)));
+            probe_tries++;
+            last_probe_ms = now;
+        }
+        return;
+    }
+    const bool tim_tp_flowing = st.tim_tp > 0 && now - st.last_tim_tp_ms < TIM_TP_LOST_MS;
+    if (!tim_tp_flowing && enable_tries < ENABLE_TRIES && now - last_enable_ms >= ENABLE_INTERVAL_MS) {
+        // u-blox 6/7/8 understand CFG-MSG, 9/10 CFG-VALSET; the other one is
+        // rejected (NAK) or ignored
+        send_to_receiver(frame, ubx_build_enable_tim_tp_m8(frame, sizeof(frame)));
+        send_to_receiver(frame, ubx_build_enable_tim_tp_valset(frame, sizeof(frame)));
+        if (!st.ubx_timing && enable_tries == 0) {
+            send_to_receiver(frame, ubx_build_poll_mon_ver(frame, sizeof(frame)));
+        }
+        enable_tries++;
+        last_enable_ms = now;
+    }
+}
+
 void gnss_poll(void)
 {
     uint8_t buf[64];
@@ -203,22 +290,16 @@ void gnss_poll(void)
     // Receiver -> parser and host
     while ((n = uart_read(UART_GPS, buf, sizeof(buf))) > 0) {
         uart_write(UART_HOST, buf, n);
-        host_at_line_start = (buf[n - 1] == '\n');
         for (size_t i = 0; i < n; i++) {
-            const char c = (char)buf[i];
-            if (c == '\n') {
-                if (!line_overflow) {
-                    line[line_len] = '\0';
-                    parse_line();
-                }
-                line_len      = 0;
-                line_overflow = false;
-            } else if (line_len < LINE_MAX - 1) {
-                line[line_len++] = c;
-            } else {
-                line_overflow = true;
+            switch (gnss_demux_byte(&demux, buf[i])) {
+                case DEMUX_LINE: parse_line(demux.line); break;
+                case DEMUX_UBX:  handle_ubx(&demux.ubx); break;
+                default:         break;
             }
         }
+        // Own sentences only between complete NMEA lines and UBX frames
+        host_at_line_start = gnss_demux_idle(&demux);
+        st.ubx_errors      = demux.ubx_errors;
     }
     flush_host_queue();
 
@@ -226,6 +307,7 @@ void gnss_poll(void)
     char           fwd[HOST_FILTER_LINE_MAX + 1];
     const uint32_t now_ms = system_ms();
     while ((n = uart_read(UART_HOST, buf, sizeof(buf))) > 0) {
+        last_host_rx_ms = now_ms;
         for (size_t i = 0; i < n; i++) {
             const char*  query;
             const size_t k = host_filter_byte(&host_filter, (char)buf[i], now_ms, fwd, &query);
@@ -242,6 +324,7 @@ void gnss_poll(void)
 
     // No valid sentence for a while: restart the UARTs at the configured rate
     const uint32_t now  = system_ms();
+    configure_ublox(now);
     const uint32_t last = st.last_sentence_ms > last_reconfigure_ms ? st.last_sentence_ms : last_reconfigure_ms;
     if (now - last > RECONFIGURE_MS) {
         uart_init(UART_GPS, baud_rate);
