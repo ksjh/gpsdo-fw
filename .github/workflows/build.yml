@@ -42,9 +42,12 @@ jobs:
         cmake -Bbuild -DCMAKE_BUILD_TYPE="${{ matrix.type }}"
         cmake --build build
         arm-none-eabi-objcopy -O binary build/gpsdo.elf build/gpsdo.bin
+        arm-none-eabi-objcopy -O binary build/gpsdo2.elf build/gpsdo2.bin
 
     - name: Archive build artifacts
       uses: actions/upload-artifact@v4
       with:
         name: ${{ matrix.type }}
-        path: build/gpsdo.bin
+        path: |
+          build/gpsdo.bin
+          build/gpsdo2.bin

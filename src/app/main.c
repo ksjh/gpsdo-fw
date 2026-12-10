@@ -1,0 +1,287 @@
+/*
+ * GPSDO firmware: start-up, main loop and the disciplining state machine.
+ *
+ *   WAIT_GPS --fix + PPS for 10 s--> CALIBRATING (if no valid calibration)
+ *                                    --done--> RUNNING (PLL)
+ *   WAIT_GPS --fix + PPS, calibration valid--> RUNNING
+ *
+ * Once per second a sample (valid or not) goes to the calibration or the
+ * PLL. A PPS sample is valid if the receiver reported a fix within the last
+ * 5 s. Seconds without a capture count as invalid samples, so both see a
+ * regular 1 s sample stream.
+ */
+#include "app.h"
+
+#include "core/timescale.h"
+#include "gnss.h"
+#include "hw/board.h"
+#include "hw/flash.h"
+#include "hw/input.h"
+#include "hw/lcd.h"
+#include "hw/system.h"
+#include "hw/timebase.h"
+#include "ui.h"
+
+#include <string.h>
+
+#define FIX_MAX_AGE_MS     5000u
+#define GPS_STABLE_S       10u
+#define SAMPLE_TIMEOUT_MS  1500u
+#define PWM0_SAVE_PERIOD_S (6u * 3600u)
+
+app_t app;
+
+static ts_tracker_t tracker;
+static uint32_t     last_sample_ms;  // time of the last sample fed (valid or not)
+static uint32_t     invalid_fed;     // invalid samples fed since the last capture
+static uint32_t     last_capture_ms;
+static uint32_t     gps_ok_s;        // consecutive valid seconds in WAIT_GPS
+static bool         save_requested;
+static uint32_t     save_after_edge;
+static uint32_t     last_pwm0_save_s;
+static uint32_t     last_uptime_ms;
+
+// ---------------------------------------------------------------- settings
+
+static void settings_read(void)
+{
+    const uint8_t* const pages[2] = { (const uint8_t*)FLASH_SETTINGS_PAGE0, (const uint8_t*)FLASH_SETTINGS_PAGE1 };
+    settings_load(pages, FLASH_PAGE_SIZE, &app.settings);
+}
+
+static void settings_write(void)
+{
+    const uint8_t* const pages[2] = { (const uint8_t*)FLASH_SETTINGS_PAGE0, (const uint8_t*)FLASH_SETTINGS_PAGE1 };
+    settings_t           current;
+    const settings_loc_t loc  = settings_load(pages, FLASH_PAGE_SIZE, &current);
+    const settings_write_t w  = settings_plan_write(pages, FLASH_PAGE_SIZE, &loc);
+    const uint32_t       base = w.page ? FLASH_SETTINGS_PAGE1 : FLASH_SETTINGS_PAGE0;
+    uint8_t              record[SETTINGS_RECORD_SIZE];
+    settings_encode(&app.settings, w.sequence, record);
+    if (w.erase_first) {
+        flash_erase_page(base);
+    }
+    flash_program(base + w.offset, record, SETTINGS_RECORD_SIZE);
+}
+
+// Flash erase stalls everything for ~20 ms: write right after an output
+// edge, when the next one is nearly a second away
+static void request_save(void)
+{
+    save_requested  = true;
+    save_after_edge = timebase_edge_count();
+}
+
+static void save_if_due(void)
+{
+    if (save_requested && timebase_edge_count() != save_after_edge) {
+        save_requested = false;
+        settings_write();
+    }
+}
+
+static int32_t pps_offset_ticks(void)
+{
+    // ns -> ticks (70 per microsecond), rounded
+    const int32_t ns = app.settings.pps_offset_ns;
+    return (ns >= 0) ? (ns * 7 + 50) / 100 : -((-ns * 7 + 50) / 100);
+}
+
+void app_settings_changed(void)
+{
+    settings_sanitize(&app.settings);
+    timebase_set_contrast(app.settings.contrast);
+    timebase_set_output_offset(pps_offset_ticks());
+    gnss_set_display(app.settings.utc_offset_h, app.settings.date_format);
+    request_save();
+}
+
+// ---------------------------------------------------------------- disciplining
+
+static void set_pwm(uint16_t pwm)
+{
+    app.pwm = pwm;
+    timebase_set_pwm(pwm);
+}
+
+static void start_calibration(void)
+{
+    calib_config_t cfg;
+    calib_default_config(&cfg);
+    calib_start(&app.cal, &cfg, app.settings.pwm0);
+    app.mode = MODE_CALIBRATING;
+    set_pwm(calib_pwm(&app.cal));
+}
+
+static void start_pll(void)
+{
+    pll_config_t cfg;
+    pll_default_config(&cfg);
+    cfg.tau_max_s = app.settings.tau_max_s;
+    // Loop must be slower than the EFC filter: at least 3x the settling time
+    // the calibration needed
+    const uint32_t tau_min = 3u * app.settings.cal_settle_s;
+    if (tau_min > cfg.tau_min_s) {
+        cfg.tau_min_s = (uint16_t)(tau_min < cfg.tau_max_s ? tau_min : cfg.tau_max_s);
+    }
+    pll_start(&app.pll, &cfg, app.settings.k_e15, app.settings.pwm0);
+    app.mode         = MODE_RUNNING;
+    last_pwm0_save_s = app.uptime_s;
+    set_pwm(app.pll.pwm);
+}
+
+void app_recalibrate(void)
+{
+    app.settings.cal_valid = 0;
+    app.mode               = MODE_WAIT_GPS;
+    gps_ok_s               = 0;
+}
+
+static void feed(bool valid, int64_t phase_ps)
+{
+    last_sample_ms = system_ms();
+
+    switch (app.mode) {
+        case MODE_WAIT_GPS:
+            gps_ok_s = valid ? gps_ok_s + 1u : 0u;
+            if (gps_ok_s >= GPS_STABLE_S) {
+                if (app.settings.cal_valid) {
+                    start_pll();
+                } else {
+                    start_calibration();
+                }
+            }
+            break;
+
+        case MODE_CALIBRATING: {
+            const calib_status_t s = calib_update(&app.cal, valid, phase_ps);
+            set_pwm(calib_pwm(&app.cal));
+            if (s == CALIB_DONE) {
+                const calib_result_t* r = calib_result(&app.cal);
+                app.settings.k_e15        = r->k_e15;
+                app.settings.pwm0         = r->pwm0;
+                app.settings.cal_settle_s = r->settle_s;
+                app.settings.cal_valid    = 1;
+                request_save();
+                start_pll();
+            } else if (s == CALIB_FAILED) {
+                app.last_cal_error = calib_error(&app.cal);
+                app.mode           = MODE_WAIT_GPS; // retry
+                gps_ok_s           = 0;
+                set_pwm(app.settings.pwm0);
+            }
+            break;
+        }
+
+        case MODE_RUNNING: {
+            const pll_output_t out = pll_update(&app.pll, valid, phase_ps);
+            if (out.phase_step_ps != 0) {
+                const int64_t ticks = ts_ps_to_ticks(out.phase_step_ps);
+                ts_tracker_step(&tracker, ticks);
+                timebase_step(ticks);
+            }
+            set_pwm(out.pwm);
+            // Keep the learned frequency for the next start
+            if (pll_state(&app.pll) == PLL_LOCKED && app.uptime_s - last_pwm0_save_s >= PWM0_SAVE_PERIOD_S) {
+                last_pwm0_save_s  = app.uptime_s;
+                app.settings.pwm0 = pll_holdover_pwm(&app.pll);
+                request_save();
+            }
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+static void process_pps(void)
+{
+    ts_raw_t raw;
+    if (timebase_poll_capture(&raw)) {
+        int64_t           ticks;
+        uint32_t          seconds;
+        const ts_result_t r = ts_track(&tracker, &raw, &ticks, &seconds);
+        if (r == TS_IGNORE) {
+            return;
+        }
+        last_capture_ms      = system_ms();
+        app.timebase_resyncs = tracker.resyncs;
+        app.phase_ps         = ts_ticks_to_ps(ticks);
+        const bool valid     = gnss_has_fix(FIX_MAX_AGE_MS);
+
+        if (r == TS_FIRST && app.mode == MODE_CALIBRATING) {
+            // Phase continuity lost: the calibration cannot use this run
+            start_calibration();
+        }
+        // Seconds without capture that the timeout has not covered yet
+        for (uint32_t i = invalid_fed + 1u; i < seconds; i++) {
+            feed(false, 0);
+        }
+        invalid_fed = 0;
+        feed(valid, app.phase_ps);
+        return;
+    }
+
+    // No capture: one invalid sample per missing second
+    if (system_ms() - last_sample_ms > SAMPLE_TIMEOUT_MS) {
+        invalid_fed++;
+        feed(false, 0);
+        last_sample_ms -= 500u; // next timeout 1 s later
+    }
+}
+
+// ---------------------------------------------------------------- main
+
+static void tick_1ms(void)
+{
+    input_tick();
+    timebase_tick();
+}
+
+int main(void)
+{
+    const bool clock_ok = system_clock_init();
+    board_gpio_init();
+    system_tick_init(tick_1ms);
+    input_init();
+    lcd_init();
+
+    memset(&app, 0, sizeof(app));
+    settings_read();
+    if (!clock_ok) {
+        app.mode = MODE_NO_CLOCK;
+        ui_init();
+        for (;;) {
+            ui_update(); // shows the error
+            delay_ms(100);
+        }
+    }
+
+    app.mode = MODE_WAIT_GPS;
+    app.pwm  = app.settings.pwm0;
+    timebase_init(app.pwm, app.settings.contrast);
+    timebase_set_output_offset(pps_offset_ticks());
+    gnss_init(app.settings.gps_baud);
+    gnss_set_display(app.settings.utc_offset_h, app.settings.date_format);
+    ts_tracker_reset(&tracker);
+    ui_init();
+
+    last_sample_ms = last_uptime_ms = system_ms();
+    for (;;) {
+        gnss_poll();
+        process_pps();
+
+        const uint32_t now = system_ms();
+        if (now - last_uptime_ms >= 1000u) {
+            last_uptime_ms += 1000u;
+            app.uptime_s++;
+        }
+        app.pps_present = tracker.init && (now - last_capture_ms) < 2000u;
+        board_gps_lock(app.pps_present && gnss_has_fix(FIX_MAX_AGE_MS));
+        board_freq_lock(app.mode == MODE_RUNNING && pll_state(&app.pll) == PLL_LOCKED);
+
+        ui_update();
+        save_if_due();
+    }
+}
