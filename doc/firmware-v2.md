@@ -192,7 +192,8 @@ Limits:
   stalls the CPU for ~20–40 ms; writes happen right after a PPS output edge.
   The millisecond clock loses that time (harmless: second counts between
   PPS edges tolerate +-500 ms).
-- **PPS connectors (open, needed for every external measurement)**: the
+- **PPS connectors (open; essential output, e.g. as PTP grandmaster time
+  source, and needed for every external measurement)**: the
   existing PPS SMA carries the GPS receiver's PPS, the same node as the
   capture input PA8. With an external receiver (adapter board) that SMA
   can become the PPS *input*. The disciplined, OCXO-derived PPS (PB1,
