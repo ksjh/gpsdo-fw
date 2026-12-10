@@ -192,6 +192,21 @@ Limits:
   stalls the CPU for ~20–40 ms; writes happen right after a PPS output edge.
   The millisecond clock loses that time (harmless: second counts between
   PPS edges tolerate +-500 ms).
+- **PPS connectors (open, needed for every external measurement)**: the
+  existing PPS SMA carries the GPS receiver's PPS, the same node as the
+  capture input PA8. With an external receiver (adapter board) that SMA
+  can become the PPS *input*. The disciplined, OCXO-derived PPS (PB1,
+  TIM3 CH4) is then only on a Bluepill pin and needs its own connector on
+  the enclosure. Points for the hardware:
+  - PB1 is a bare 3.3 V MCU pin: a buffer (e.g. a single-gate LVC driver
+    with series termination for 50 Ω) and ESD protection before the SMA.
+  - Feeding PPS into the existing SMA while the internal receiver is still
+    fitted makes two outputs fight on PA8: remove or isolate the internal
+    receiver's PPS (jumper or series resistor).
+  - The PPS input should be 3.3 V logic at PA8. PA8 is a 5 V tolerant
+    (FT) pin on the STM32F103, but clone MCUs may differ, so 3.3 V is the
+    safe choice; a 50 Ω cable needs a termination at the input side.
+  - The constant delay of these paths is compensated with "PPS ofs".
 
 ## First test
 
