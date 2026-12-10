@@ -42,3 +42,10 @@ target_link_libraries(test_calibration ocxo_sim)
 add_core_test(pll ${CORE_DIR}/pll.c)
 target_include_directories(test_pll PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_pll ocxo_sim)
+
+add_core_test(timescale ${CORE_DIR}/timescale.c)
+target_link_libraries(test_timescale m)
+
+add_core_test(quadrature ${CORE_DIR}/quadrature.c)
+
+add_core_test(settings ${CORE_DIR}/settings.c)

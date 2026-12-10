@@ -1,0 +1,73 @@
+/*
+ * Persistent settings as CRC-protected records in two flash pages.
+ *
+ * Records are appended to the current page; the valid record with the
+ * highest sequence number wins. When the current page is full, the other
+ * page is erased and written. A power failure during a write therefore
+ * loses at most that write: the half-written record fails its CRC and the
+ * previous one is used. With 1 KB pages and 44-byte records one erase
+ * happens every 23 writes.
+ *
+ * This module only decides what to write where; the flash driver does the
+ * erasing and programming (STM32F1: half-words, 0xFFFF when erased).
+ */
+#ifndef SETTINGS_H
+#define SETTINGS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define SETTINGS_VERSION 1
+
+typedef struct {
+    // Calibration result
+    int32_t  k_e15;
+    uint16_t pwm0;
+    uint16_t cal_settle_s;
+    uint8_t  cal_valid;
+    // User settings
+    int8_t   utc_offset_h;   // -14 .. +14
+    uint8_t  date_format;    // see ui
+    uint8_t  contrast;       // 0 .. 100 %
+    int32_t  pps_offset_ns;  // output edge shift (cable and input delays)
+    uint32_t gps_baud;
+    uint16_t tau_max_s;      // final PLL time constant
+    uint16_t reserved;
+} settings_t;
+
+#define SETTINGS_HEADER_SIZE 16u // magic, sequence, version, length
+#define SETTINGS_RECORD_SIZE ((SETTINGS_HEADER_SIZE + sizeof(settings_t) + 4u + 3u) & ~3u)
+
+void settings_defaults(settings_t* s);
+
+// Clamps out-of-range values to defaults; returns true if anything changed
+bool settings_sanitize(settings_t* s);
+
+typedef struct {
+    bool     found;    // a valid record exists
+    uint8_t  page;     // page of the latest valid record
+    uint32_t offset;   // its offset within the page
+    uint32_t sequence; // its sequence number
+} settings_loc_t;
+
+// Scans both pages and loads the latest valid record into *out (defaults
+// if there is none).
+settings_loc_t settings_load(const uint8_t* const pages[2], uint32_t page_size, settings_t* out);
+
+typedef struct {
+    uint8_t  page;
+    uint32_t offset;
+    bool     erase_first; // erase the page before programming
+    uint32_t sequence;
+} settings_write_t;
+
+// Where the next record goes, given the state found by settings_load
+settings_write_t settings_plan_write(const uint8_t* const pages[2], uint32_t page_size, const settings_loc_t* loc);
+
+// Serialises a record (SETTINGS_RECORD_SIZE bytes)
+void settings_encode(const settings_t* s, uint32_t sequence, uint8_t* out);
+
+uint32_t settings_crc32(const uint8_t* data, size_t len);
+
+#endif
