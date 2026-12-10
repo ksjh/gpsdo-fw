@@ -49,3 +49,5 @@ target_link_libraries(test_timescale m)
 add_core_test(quadrature ${CORE_DIR}/quadrature.c)
 
 add_core_test(settings ${CORE_DIR}/settings.c)
+
+add_core_test(status ${CORE_DIR}/status_nmea.c ${CORE_DIR}/host_filter.c ${CORE_DIR}/nmea.c ${CORE_DIR}/fmt.c)

@@ -1,0 +1,64 @@
+/*
+ * Status output on the host port as standard NMEA 0183 TXT sentences with
+ * talker ID ZQ ("timekeeper, quartz"), so no manufacturer code is needed:
+ *
+ *   $ZQTXT,01,01,<id>,<text>*hh<CR><LF>
+ *
+ * Text identifiers:
+ *   90  identification, at start-up, every 60 s and on query:
+ *       ID=ksjh/gpsdo-fw;PROTO=1;FW=<version>;UID=<8 hex digits>
+ *   91  every second: S=<state>;X=<time error ns>;F=<frequency ppb>;P=<pwm>;T=<tau s>
+ *   92  every second: N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>
+ *   93  every 10 s:   O=<PPS outliers>;R=<timebase resyncs>;E=<NMEA errors>;M=<missing PPS s>
+ * States: W wait for GPS, C calibrating, A acquire, T tracking, L locked, H holdover.
+ * Values are separated by ';' because ',' is the NMEA field delimiter.
+ * A program should interpret 91..93 only after it has seen ID=ksjh/gpsdo-fw
+ * in a 90 sentence on the same port; PROTO changes only if keys change
+ * meaning (new keys may be added within the same PROTO).
+ *
+ * Query: "$ttZQQ,TXT*hh" (NMEA query sentence: any talker tt asks listener
+ * ZQ for TXT) is answered with the identification.
+ */
+#ifndef STATUS_NMEA_H
+#define STATUS_NMEA_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define STATUS_PROTO        1
+#define STATUS_TEXT_MAX     61 // NMEA 0183 TXT limit
+#define STATUS_SENTENCE_MAX 83 // 82 characters + NUL
+
+#define STATUS_ID_TEXT_ID   90
+#define STATUS_MAIN_TEXT_ID 91
+#define STATUS_GNSS_TEXT_ID 92
+#define STATUS_DIAG_TEXT_ID 93
+
+typedef struct {
+    char     state;      // W C A T L H
+    int64_t  phase_ps;
+    int32_t  freq_ppt;
+    uint16_t pwm;
+    uint16_t tau_s;
+    uint8_t  sats;
+    uint8_t  fix_quality;
+    uint32_t locked_s;
+    uint32_t holdover_s;
+    uint32_t outliers;
+    uint32_t resyncs;
+    uint32_t nmea_errors;
+    uint32_t missing_pps;
+} status_report_t;
+
+// Wraps text into a TXT sentence; returns its length, or 0 if the text is
+// too long or contains characters NMEA does not allow in a field.
+size_t status_sentence(char* out, size_t size, unsigned text_id, const char* text);
+
+size_t status_build_id(char* out, size_t size, const char* firmware, uint32_t uid);
+size_t status_build(char* out, size_t size, unsigned text_id, const status_report_t* r);
+
+// True for a valid "$ttZQQ,TXT*hh" line (without CR/LF or with)
+bool status_is_id_query(const char* line);
+
+#endif

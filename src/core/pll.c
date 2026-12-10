@@ -101,6 +101,7 @@ pll_output_t pll_update(pll_t* p, bool pps_valid, int64_t phase_ps)
     // Outliers: compare with the previous accepted sample. After holdover the
     // phase may have wandered, so there is no reference.
     if (p->has_last && !after_holdover && abs64(phase_ps - p->last_x) > p->cfg.outlier_ps) {
+        p->outliers_total++;
         if (++p->outliers < p->cfg.outlier_max) {
             return output(p, 0); // keep the current PWM
         }

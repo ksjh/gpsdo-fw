@@ -83,6 +83,7 @@ typedef struct {
     int64_t     x;            // last accepted phase error
     uint16_t    pwm;
     uint32_t    since_step_s; // seconds since the last requested phase step
+    uint32_t    outliers_total; // rejected samples (diagnostics)
 } pll_t;
 
 void pll_default_config(pll_config_t* cfg);

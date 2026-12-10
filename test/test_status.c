@@ -1,0 +1,136 @@
+#include "core/host_filter.h"
+#include "core/nmea.h"
+#include "core/status_nmea.h"
+#include "test.h"
+
+#include <stdint.h>
+
+// Every sentence must pass our own NMEA validation and respect the limits
+static void check_sentence(const char* s, size_t n, unsigned id)
+{
+    CHECK(n > 0 && n <= 82);
+    CHECK_EQ_INT(strlen(s), n);
+    CHECK(n >= 2 && s[n - 2] == '\r' && s[n - 1] == '\n');
+    char buf[STATUS_SENTENCE_MAX];
+    strcpy(buf, s);
+    nmea_sentence_t t;
+    CHECK_EQ_INT(nmea_split(buf, &t), NMEA_OK);
+    CHECK(nmea_is_type(&t, "TXT"));
+    CHECK_EQ_STR(t.field[0], "ZQTXT");
+    CHECK_EQ_INT(t.count, 5);
+    char idstr[4];
+    snprintf(idstr, sizeof(idstr), "%02u", id);
+    CHECK_EQ_STR(t.field[3], idstr);
+    CHECK(strlen(t.field[4]) <= STATUS_TEXT_MAX);
+}
+
+// Feeds a string through the filter; returns forwarded bytes and the last query
+static size_t filter_feed(host_filter_t* f, const char* in, size_t in_len, uint32_t t, char* fwd, char* query)
+{
+    size_t n = 0;
+    query[0] = '\0';
+    for (size_t i = 0; i < in_len; i++) {
+        char        out[HOST_FILTER_LINE_MAX + 1];
+        const char* q;
+        const size_t k = host_filter_byte(f, in[i], t, out, &q);
+        memcpy(fwd + n, out, k);
+        n += k;
+        if (q) strcpy(query, q);
+    }
+    return n;
+}
+
+int main(void)
+{
+    char   s[STATUS_SENTENCE_MAX];
+    size_t n;
+
+    // Identification
+    n = status_build_id(s, sizeof(s), "2.0-dev", 0x3A7F21C4u);
+    printf("%s", s);
+    check_sentence(s, n, 90);
+    CHECK(strstr(s, "ID=ksjh/gpsdo-fw;PROTO=1;FW=2.0-dev;UID=3A7F21C4") != NULL);
+
+    // Typical status
+    status_report_t r = { 'L', 12345, -1234, 50012, 300, 12, 1, 3600, 0, 3, 0, 7, 42 };
+    n = status_build(s, sizeof(s), 91, &r);
+    printf("%s", s);
+    check_sentence(s, n, 91);
+    CHECK(strstr(s, "S=L;X=12;F=-1.234;P=50012;T=300*") != NULL);
+    n = status_build(s, sizeof(s), 92, &r);
+    printf("%s", s);
+    check_sentence(s, n, 92);
+    n = status_build(s, sizeof(s), 93, &r);
+    printf("%s", s);
+    check_sentence(s, n, 93);
+
+    // Worst case: every value at its widest, still within 61 text characters
+    status_report_t w = { 'H', -500000000000LL, INT32_MIN, 65535, 65535, 255, 255,
+                          UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+    for (unsigned id = 91; id <= 93; id++) {
+        n = status_build(s, sizeof(s), id, &w);
+        check_sentence(s, n, id);
+    }
+    // Phase beyond the 9-digit range is clamped
+    w.phase_ps = INT64_MAX / 2;
+    n          = status_build(s, sizeof(s), 91, &w);
+    CHECK(strstr(s, "X=999999999;") != NULL);
+
+    // Text rules: too long, reserved characters
+    char long_text[70];
+    memset(long_text, 'A', 62);
+    long_text[62] = '\0';
+    CHECK_EQ_INT(status_sentence(s, sizeof(s), 91, long_text), 0);
+    long_text[61] = '\0';
+    CHECK(status_sentence(s, sizeof(s), 91, long_text) > 0);
+    CHECK_EQ_INT(status_sentence(s, sizeof(s), 91, "A,B"), 0);
+    CHECK_EQ_INT(status_sentence(s, sizeof(s), 91, "A*B"), 0);
+    CHECK_EQ_INT(status_sentence(s, sizeof(s), 0, "A"), 0);
+    CHECK_EQ_INT(status_sentence(s, sizeof(s), 100, "A"), 0);
+
+    // Query recognition ("$CCZQQ,TXT" checksum computed here: C^C^Z^Q^Q^,^T^X^T)
+    uint8_t sum = 0;
+    for (const char* p = "CCZQQ,TXT"; *p; p++) sum ^= (uint8_t)*p;
+    char q[32];
+    snprintf(q, sizeof(q), "$CCZQQ,TXT*%02X", sum);
+    CHECK(status_is_id_query(q));
+    CHECK(!status_is_id_query("$CCZQQ,TXT*00"));
+    CHECK(!status_is_id_query("$CCGPQ,GGA*2B"));
+
+    // Filter: ordinary NMEA and binary data pass unchanged and in order
+    host_filter_t f;
+    host_filter_init(&f);
+    char fwd[256], query[128];
+    const char nmea[] = "$PUBX,40,GLL,0,0,0,0*5C\r\n";
+    n                 = filter_feed(&f, nmea, sizeof(nmea) - 1, 0, fwd, query);
+    CHECK_EQ_INT(n, sizeof(nmea) - 1);
+    CHECK(memcmp(fwd, nmea, n) == 0);
+    CHECK_EQ_STR(query, "");
+
+    const char ubx[] = { (char)0xB5, 0x62, 0x06, 0x08, '$', 0x00, 0x01, 0x00 };
+    n                = filter_feed(&f, ubx, sizeof(ubx), 0, fwd, query);
+    // '$' and the following bytes are held: "$\0\x01\0" is 4 bytes, still a possible prefix?
+    // byte 1 and 2 are wildcards, byte 3 (0x00) != 'Z' -> released at the 4th byte
+    CHECK_EQ_INT(n, sizeof(ubx));
+    CHECK(memcmp(fwd, ubx, n) == 0);
+
+    // '$' at the very end of a binary frame: held, released after the timeout
+    const char tail[] = { 0x01, '$', 0x02 };
+    n                 = filter_feed(&f, tail, sizeof(tail), 100, fwd, query);
+    CHECK_EQ_INT(n, 1);
+    char out[HOST_FILTER_LINE_MAX + 1];
+    CHECK_EQ_INT(host_filter_poll(&f, 110, out), 0);
+    CHECK_EQ_INT(host_filter_poll(&f, 121, out), 2);
+    CHECK(out[0] == '$' && out[1] == 0x02);
+
+    // Query is captured and not forwarded; surrounding traffic passes
+    char mixed[128];
+    snprintf(mixed, sizeof(mixed), "AB%s\r\nCD", q);
+    n = filter_feed(&f, mixed, strlen(mixed), 200, fwd, query);
+    CHECK_EQ_INT(n, 4);
+    CHECK(memcmp(fwd, "ABCD", 4) == 0);
+    CHECK_EQ_STR(query, q);
+    CHECK(status_is_id_query(query));
+
+    return TEST_RESULT();
+}

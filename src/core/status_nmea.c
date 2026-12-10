@@ -1,0 +1,79 @@
+#include "status_nmea.h"
+
+#include "fmt.h"
+#include "nmea.h"
+
+#include <stdio.h>
+#include <string.h>
+
+// Printable ASCII without the NMEA reserved characters
+static bool valid_text_char(char c)
+{
+    if (c < 0x20 || c > 0x7E) return false;
+    return strchr("$*,!\\^~", c) == NULL;
+}
+
+size_t status_sentence(char* out, size_t size, unsigned text_id, const char* text)
+{
+    const size_t len = strlen(text);
+    if (len > STATUS_TEXT_MAX || text_id < 1 || text_id > 99) {
+        return 0;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (!valid_text_char(text[i])) return 0;
+    }
+    char body[80];
+    snprintf(body, sizeof(body), "ZQTXT,01,01,%02u,%s", text_id, text);
+    uint8_t sum = 0;
+    for (const char* p = body; *p; p++) {
+        sum ^= (uint8_t)*p;
+    }
+    const int n = snprintf(out, size, "$%s*%02X\r\n", body, sum);
+    return (n > 0 && (size_t)n < size && n <= 82) ? (size_t)n : 0;
+}
+
+size_t status_build_id(char* out, size_t size, const char* firmware, uint32_t uid)
+{
+    char text[STATUS_TEXT_MAX + 8];
+    snprintf(text, sizeof(text), "ID=ksjh/gpsdo-fw;PROTO=%d;FW=%s;UID=%08lX", STATUS_PROTO, firmware, (unsigned long)uid);
+    return status_sentence(out, size, STATUS_ID_TEXT_ID, text);
+}
+
+size_t status_build(char* out, size_t size, unsigned text_id, const status_report_t* r)
+{
+    char text[96];
+    switch (text_id) {
+        case STATUS_MAIN_TEXT_ID: {
+            // Time error in ns, limited to the range a phase can have (+-0.5 s)
+            int64_t ns = (r->phase_ps >= 0 ? r->phase_ps + 500 : r->phase_ps - 500) / 1000;
+            if (ns > 999999999) ns = 999999999;
+            if (ns < -999999999) ns = -999999999;
+            char f[16];
+            fmt_fixed(f, sizeof(f), r->freq_ppt, 3);
+            snprintf(text, sizeof(text), "S=%c;X=%ld;F=%s;P=%u;T=%u", r->state, (long)ns, f, r->pwm, r->tau_s);
+            break;
+        }
+        case STATUS_GNSS_TEXT_ID:
+            snprintf(text, sizeof(text), "N=%u;Q=%u;L=%lu;H=%lu", r->sats, r->fix_quality, (unsigned long)r->locked_s,
+                     (unsigned long)r->holdover_s);
+            break;
+        case STATUS_DIAG_TEXT_ID:
+            snprintf(text, sizeof(text), "O=%lu;R=%lu;E=%lu;M=%lu", (unsigned long)r->outliers,
+                     (unsigned long)r->resyncs, (unsigned long)r->nmea_errors, (unsigned long)r->missing_pps);
+            break;
+        default:
+            return 0;
+    }
+    return status_sentence(out, size, text_id, text);
+}
+
+bool status_is_id_query(const char* line)
+{
+    char buf[STATUS_SENTENCE_MAX];
+    if (strlen(line) >= sizeof(buf)) return false;
+    strcpy(buf, line);
+    nmea_sentence_t s;
+    if (nmea_split(buf, &s) != NMEA_OK || s.count != 2) return false;
+    const char* a = s.field[0]; // ttZQQ
+    return strlen(a) == 5 && memcmp(a + 2, "ZQQ", 3) == 0 && strcmp(s.field[1], "TXT") == 0;
+}
