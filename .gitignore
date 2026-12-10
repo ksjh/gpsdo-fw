@@ -10,3 +10,4 @@ compile_commands.json
 gpsdo.map
 .vscode/
 CMakeFiles/
+build*/

@@ -1,0 +1,22 @@
+# Host-side unit tests for the hardware-independent code in src/core.
+# Built with the native compiler, independent of the firmware build:
+#   cmake -S test -B build-test && cmake --build build-test && ctest --test-dir build-test
+cmake_minimum_required(VERSION 3.22)
+project(gpsdo_tests LANGUAGES C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+
+set(CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../src/core)
+
+add_compile_options(-Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=all)
+add_link_options(-fsanitize=address,undefined)
+
+enable_testing()
+
+# add_core_test(<name> <core sources...>) builds test_<name>.c against the given modules
+function(add_core_test name)
+    add_executable(test_${name} test_${name}.c ${ARGN})
+    target_include_directories(test_${name} PRIVATE ${CORE_DIR}/..)
+    add_test(NAME ${name} COMMAND test_${name})
+endfunction()
