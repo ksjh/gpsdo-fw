@@ -26,3 +26,11 @@ add_core_test(locator_fmt ${CORE_DIR}/locator.c ${CORE_DIR}/fmt.c)
 add_core_test(display_clock ${CORE_DIR}/display_clock.c ${CORE_DIR}/civil_time.c)
 add_core_test(linfit ${CORE_DIR}/linfit.c)
 target_link_libraries(test_linfit m)
+
+# Simulation model of OCXO, EFC filter, GPS PPS and capture (host only)
+add_library(ocxo_sim STATIC sim/ocxo_sim.c)
+target_link_libraries(ocxo_sim m)
+
+add_core_test(ocxo_sim ${CORE_DIR}/linfit.c)
+target_include_directories(test_ocxo_sim PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_ocxo_sim ocxo_sim)
