@@ -159,6 +159,22 @@ Limits:
   UART2 needs the matching key. The receiver's timing mode (survey-in or
   fixed position) is not configured by this firmware. The PPS of a
   timing receiver must be aligned to the top of the second (default).
+- **Receiver clock grid** (not documented by u-blox; figures from user
+  reports on the time-nuts list): u-blox 6T/M8T about 48 MHz, sawtooth
+  about ±10.4 ns; ZED-F9T/F9P about ±4 ns, reportedly a 128 MHz grid
+  (7.8 ns, unconfirmed). Simulated with the 70 MHz capture, the M8T
+  correction helps against hanging bridges, the F9T sawtooth is smaller
+  than one capture step and gives no gain (the corrector stays off).
+- **Known qErr glitches (open issue, not handled):** users report
+  occasional wrong-signed qErr values right at the sawtooth wrap on LEA-6T
+  and M8-series receivers (about ±10.3 ns, roughly once a week to once a
+  month), and single "pops" of about 7 ns in the TIM-TP data of a ZED-F9T
+  with TIM 2.21 firmware. These look like sporadic firmware errors of
+  specific receivers. The firmware applies such a value as reported, which
+  gives a single phase sample off by about one grid period (about 20 ns on
+  6T/M8T). If this shows up in measurements, a guard is possible: check
+  values near half the grid period against the opposite sign and keep the
+  one that matches the expected 1 s phase change.
 
 ## Hardware assumptions to check
 
