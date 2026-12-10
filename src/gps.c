@@ -4,15 +4,17 @@
 #include "stm32f1xx_hal_uart.h"
 #include "usart.h"
 #include "eeprom.h"
+#include "core/display_clock.h"
+#include "core/fmt.h"
+#include "core/locator.h"
+#include "core/nmea.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <math.h>
 
 #define MAX_GPS_LINE        512
-#define GPS_LOCATOR_SIZE    8
 
 char     gps_line[MAX_GPS_LINE];
 char     gps_time[9]      = { '\0' };
@@ -21,18 +23,20 @@ char     gps_latitude[9]  = { '\0' };
 char     gps_longitude[9] = { '\0' };
 char     gps_n_s[2]       = { '\0' };
 char     gps_e_w[2]       = { '\0' };
-double   gps_msl_altitude;
-double   gps_geoid_separation;
-double   gps_latitude_double  = 0;
-double   gps_longitude_double = 0;
-char     gps_locator[GPS_LOCATOR_SIZE+1];
+int32_t  gps_lat_e7       = 0;
+int32_t  gps_lon_e7       = 0;
+int32_t  gps_altitude_dm  = 0;
+int32_t  gps_geoid_sep_dm = 0;
+char     gps_locator[MAIDENHEAD_LEN + 1] = { '\0' };
 
 char     gps_hdop[9]      = { '\0' };
 char     gps_last_frame[9]= { '\0' };
 bool     gps_last_frame_changed = false;
 uint8_t  num_sats         = 0;
 uint32_t gga_frames       = 0;
+uint32_t gps_nmea_errors  = 0;
 size_t   gps_line_len     = 0;
+bool     gps_line_overflow = false;
 gps_model_type  gps_model       = GPS_MODEL_UNKNOWN;
 date_format     gps_date_format = DATE_FORMAT_UTC;
 
@@ -250,360 +254,137 @@ void gps_start_it()
     gps_start_comm_rx();
 }
 
-static double gps_parse_coordinate(char* nmea_string, char* coord_string, size_t size)
+static display_clock_t display_clock = { 0 };
+
+// Two decimal digits, 0..99
+static void put2(char* dst, unsigned value)
 {
-    double result = 0;
-    char* dot_substring = strstr(nmea_string,".");
-    if(dot_substring != NULL)
-    {
-        uint8_t i = 0;
-        uint8_t j = 0;
-        bool lead = true;
-        while(nmea_string[i] != 0 && j < (size-1))
-        {
-            if(nmea_string[i] != '.' && (nmea_string[i] != '0'||!lead))
-            {
-                coord_string[j] = nmea_string[i];
-                j++;
-                lead = false;
-            }
-            i++;
-        }
-        coord_string[j] = 0;
-        // Parse value and convert to decimal
-        int dot_position = dot_substring - nmea_string;
-        int len = strlen(nmea_string);
-        if(dot_position >= 2 && dot_position <= 5 && len < 16)
-        {
-            char gps_buffer[16];
-            int buff_len = len-(dot_position-2);
-            strncpy(gps_buffer, nmea_string+(dot_position-2),buff_len);
-            gps_buffer[buff_len] = 0; // Terminate string
-            double mins = atof(gps_buffer);
-            buff_len = dot_position-2;
-            strncpy(gps_buffer, nmea_string, buff_len);
-            gps_buffer[buff_len] = 0; // Terminate string
-            int deg = atoi(gps_buffer);
-            result = deg + mins/60;
-        }
-    }
-    return result;
+    dst[0] = (char)('0' + value / 10 % 10);
+    dst[1] = (char)('0' + value % 10);
 }
 
-inline static char gps_letterize(int x, char off) {
-    return (char) x + off;
-}
-
-static void gps_compute_locator(double lat, double lon) {
-    double LON_F[]={20,2.0,0.083333,0.008333};
-    double LAT_F[]={10,1.0,0.0416665,0.004166};
-    int i;
-    lon += 180;
-    lat += 90;
-
-    for (i = 0; i < GPS_LOCATOR_SIZE/2; i++){
-        if (i % 2 == 1) {
-            gps_locator[i*2] = (char) (lon/LON_F[i] + '0');
-            gps_locator[i*2+1] = (char) (lat/LAT_F[i] + '0');
-        } else {
-            gps_locator[i*2] = gps_letterize((int) (lon/LON_F[i]), (i>=GPS_LOCATOR_SIZE/4)?'a':'A');
-            gps_locator[i*2+1] = gps_letterize((int) (lat/LAT_F[i]), (i>=GPS_LOCATOR_SIZE/4)?'a':'A');
-        }
-        lon = fmod(lon, LON_F[i]);
-        lat = fmod(lat, LAT_F[i]);
-    }
-    gps_locator[i*2]=0;
-}
-
-static bool change_time(char* time_source, char* time_dest, int correction, int max_value)
+static void gps_format_date(const civil_time_t* t)
 {
-    bool overlap = false;
-    int value = (10*(time_source[0]-'0')) + (time_source[1]-'0') + correction;
-    if(value > max_value)
-    {
-        value = 0;
-        overlap = true;
-    } 
-    time_dest[0] = (char)((value/10)+'0');
-    time_dest[1] = (char)((value%10)+'0');
-    return overlap;
+    const unsigned yy = (unsigned)(t->year % 100);
+    unsigned       a, b, c; // displayed left to right
+    char           sep;
+    switch (gps_date_format) {
+        case DATE_FORMAT_US:       a = t->month; b = t->day;   c = yy;     sep = '/'; break;
+        case DATE_FORMAT_ISO:      a = yy;       b = t->month; c = t->day; sep = '/'; break;
+        case DATE_FORMAT_ISO_DASH: a = yy;       b = t->month; c = t->day; sep = '-'; break;
+        case DATE_FORMAT_UTC_DOT:  a = t->day;   b = t->month; c = yy;     sep = '.'; break;
+        case DATE_FORMAT_UTC:
+        default:                   a = t->day;   b = t->month; c = yy;     sep = '/'; break;
+    }
+    put2(gps_date, a);
+    gps_date[2] = sep;
+    put2(gps_date + 3, b);
+    gps_date[5] = sep;
+    put2(gps_date + 6, c);
+    gps_date[8] = '\0';
 }
 
-// Maybe use X-CUBE-GNSS here?
+// Updates gps_time/gps_date with the time to show at the next PPS
+static void gps_update_clock(const nmea_time_t* t)
+{
+    civil_time_t local;
+    bool         date_valid;
+    if (!display_clock_next_pps(&display_clock, t, (int32_t)gps_time_offset * 3600, &local, &date_valid)) {
+        return;
+    }
+    put2(gps_time, local.hour);
+    gps_time[2] = ':';
+    put2(gps_time + 3, local.minute);
+    gps_time[5] = ':';
+    put2(gps_time + 6, local.second);
+    gps_time[8] = '\0';
+
+    if (date_valid) {
+        gps_format_date(&local);
+    }
+}
+
+static void gps_handle_gga(const nmea_gga_t* gga)
+{
+    gps_update_clock(&gga->time);
+
+    if (gga->position_valid) {
+        gps_lat_e7 = gga->lat_e7;
+        gps_lon_e7 = gga->lon_e7;
+        fmt_deg_min(gps_latitude, sizeof(gps_latitude), gga->lat_e7);
+        fmt_deg_min(gps_longitude, sizeof(gps_longitude), gga->lon_e7);
+        strcpy(gps_n_s, gga->lat_e7 < 0 ? "S" : "N");
+        strcpy(gps_e_w, gga->lon_e7 < 0 ? "W" : "E");
+        maidenhead_locator(gga->lat_e7, gga->lon_e7, gps_locator);
+    } else {
+        gps_latitude[0] = gps_longitude[0] = gps_n_s[0] = gps_e_w[0] = gps_locator[0] = '\0';
+    }
+
+    num_sats = gga->num_sats;
+    if (gga->hdop_valid) {
+        fmt_fixed(gps_hdop, sizeof(gps_hdop), gga->hdop_centi, 2);
+    } else {
+        gps_hdop[0] = '\0';
+    }
+    gps_altitude_dm  = gga->altitude_valid ? gga->altitude_dm : 0;
+    gps_geoid_sep_dm = gga->geoid_valid ? gga->geoid_sep_dm : 0;
+
+    gga_frames++;
+}
+
+static void gps_handle_rmc(const nmea_rmc_t* rmc)
+{
+    display_clock_set_date(&display_clock, &rmc->date, &rmc->time);
+    gps_update_clock(&rmc->time);
+}
+
+static void gps_detect_model(const char* text)
+{
+    gps_model_type detected;
+    if (strstr(text, "AT6558F-5N")) {
+        detected = GPS_MODEL_ATGM336H;
+    } else if (strstr(text, "HW UBX-G")) {
+        detected = GPS_MODEL_NEO6M;
+    } else if (strstr(text, "HW UBX 9")) {
+        detected = GPS_MODEL_NEOM9N;
+    } else {
+        return;
+    }
+    gps_model = detected;
+    if (ee_storage.gps_model != gps_model) {
+        ee_storage.gps_model = gps_model;
+        EE_Write();
+    }
+}
+
+// Called with one received line, without the trailing '\n'
 void gps_parse(char* line)
 {
-    if (strstr(line, "GGA") == line+3) 
-    {
-        char* pch = strsep(&line, ",");
-
-        pch = strsep(&line, ","); // Time
-
-        // GPSDO screen is updated once every second, when receiving the PPS signal
-        // BUT, the GGA frame is received a fraction of second AFTER the PPS pulse
-        // To achieve accurate time display, we will add one second to the received time
-        // to compensate this delay
-
-        // Let's start with seconds value, to propagate overlap to minutes and hours if needed
-        bool overlap = change_time(pch+4,gps_time+6,1,59);
-        if(overlap)
-        {   // Need to propagate overlap to minutes
-            overlap = change_time(pch+2,gps_time+3,1,59);
-        }
-        else
-        {
-            gps_time[3] = pch[2];
-            gps_time[4] = pch[3];
-        }
-
-        if (gps_time_offset == 0 && !overlap) 
-        {   // Leave hour unchanged
-	        gps_time[0] = pch[0];
-	        gps_time[1] = pch[1];
-		} 
-        else 
-        {   // Need to fix hour
-			char p0 = pch[0] - '0';
-			char p1 = pch[1] - '0';
-			int hour = p0 * 10 + p1;
-            int relative_hour = (hour + (int)gps_time_offset);
-            if(overlap)
-            {   // Propagate second / minute overlap
-                relative_hour+=1;
-            }
-            if(relative_hour >= 24)
-            {
-                hour = relative_hour - 24;
-                gps_day_offset = 1;
-            }
-            else if(relative_hour < 0)
-            {
-                hour = relative_hour + 24;
-                gps_day_offset = -1;
-            }
-            else
-            {
-                hour = relative_hour;
-                gps_day_offset = 0;
-            }
-	        gps_time[0] = (char)((hour / 10) + '0');
-	        gps_time[1] = (char)((hour % 10) + '0');
-		}
-        // Add separators
-        gps_time[2] = ':';
-        gps_time[5] = ':';
-        // Terminaute time string
-        gps_time[8] = '\0';
-
-        pch = strsep(&line, ","); // Latitude
-        gps_latitude_double = gps_parse_coordinate(pch,gps_latitude,sizeof(gps_latitude));
-        pch = strsep(&line, ","); // N/S
-        if(strlen(pch)<sizeof(gps_n_s))
-        {
-            strcpy(gps_n_s,pch);
-            if(gps_n_s[0] == 'S')
-                gps_latitude_double*=-1;
-        }
-        pch = strsep(&line, ","); // Longitude
-        gps_longitude_double = gps_parse_coordinate(pch,gps_longitude,sizeof(gps_longitude));
-        pch = strsep(&line, ","); // E/W
-        if(strlen(pch)<sizeof(gps_e_w))
-        {
-            strcpy(gps_e_w,pch);
-            if(gps_e_w[0] == 'W')
-                gps_longitude_double*=-1;
-        }
-        gps_compute_locator(gps_latitude_double,gps_longitude_double);
-        strsep(&line, ","); // Fix
-
-        num_sats = atoi(strsep(&line, ",")); // Num sats used
-
-        pch = strsep(&line, ","); // HDOP
-        if(strlen(pch)<sizeof(gps_hdop))
-        {
-            strcpy(gps_hdop,pch);
-        }
-        
-        gps_msl_altitude = atof(strsep(&line, ",")); // MSL Elevation
-        strsep(&line, ","); // Unit
-        gps_geoid_separation = atof(strsep(&line, ",")); // Geoid Separation
-        // strsep(&line, ","); // Unit
-
-        gga_frames++;
-    } 
-    else if (strstr(line, "RMC") == line+3) 
-    {
-        char* pch = strsep(&line, ",");
-
-        pch = strsep(&line, ","); // Time
-        pch = strsep(&line, ","); // Alert
-        pch = strsep(&line, ","); // Latitude
-        pch = strsep(&line, ","); // N/S
-        pch = strsep(&line, ","); // Longitude
-        pch = strsep(&line, ","); // E/W
-        pch = strsep(&line, ","); // Speed
-        pch = strsep(&line, ","); // Orientation
-        pch = strsep(&line, ","); // Date
-
-        if(strlen(pch)>=6)
-        {   // Ignore empty dates
-            char day0;
-            char day1;
-            char month0;
-            char month1;
-            char year0;
-            char year1;
-            if (gps_time_offset == 0) {
-                day0 = pch[0];
-                day1 = pch[1];
-                month0 = pch[2];
-                month1 = pch[3];
-                year0 = pch[4];
-                year1 = pch[5];
-            } else {
-                char d0 = pch[0] - '0';
-                char d1 = pch[1] - '0';
-                char m0 = pch[2] - '0';
-                char m1 = pch[3] - '0';
-                char y0 = pch[4] - '0';
-                char y1 = pch[5] - '0';
-                int day   = d0 * 10 + d1;
-                int month = m0 * 10 + m1;
-                int year  = y0 * 10 + y1;
-                day += gps_day_offset;
-                // Quick and dirty poor man's gregorian calendar handling
-                bool is_leap_year = ((year % 4) == 0);
-                if((day > (is_leap_year ? 29 : 28)) && month == 2)
-                {   // Case of february
-                    day = 1;
-                    month = 3;
-                }
-                else if(day > 31 && month == 12)
-                {   // Need to change year
-                    day = 1;
-                    month = 1;
-                    year += 1; 
-                }
-                else if (day > 31 && (month == 1 || month == 3 || month == 5 || month == 7 || month == 8 || month == 10))
-                {   // Other month with 31 days
-                    day = 1;
-                    month++;
-                }
-                else if(day > 30)
-                {   // Months with 30 days
-                    day = 1;
-                    month++;
-                }
-                else if(day < 1)
-                {
-                    if(month == 1)
-                    {   // Need to change year
-                        day = 31;
-                        month = 12;
-                        year--;
-                    }
-                    else if(month == 3)
-                    {   // Case of february
-                        day = is_leap_year ? 29 : 28;
-                        month--;
-                    }
-                    else if(month == 2 || month == 4 || month == 6 ||month == 8 || month == 9 || month == 11)
-                    {   // Months after a 31 day month
-                        day = 31;
-                        month--;
-                    }
-                    else
-                    {   // Months after a 30 day month
-                        day = 30;
-                        month--;
-                    }
-                }
-                day0   = (char)((day   / 10) + '0');
-                day1   = (char)((day   % 10) + '0');
-                month0 = (char)((month / 10) + '0');
-                month1 = (char)((month % 10) + '0');
-                year0  = (char)((year  / 10) + '0');
-                year1  = (char)((year  % 10) + '0');
-            }
-            switch(gps_date_format)
-            {
-                case DATE_FORMAT_UTC:
-                case DATE_FORMAT_UTC_DOT:
-                default:
-                    gps_date[0] = day0;
-                    gps_date[1] = day1;
-                    gps_date[3] = month0;
-                    gps_date[4] = month1;
-                    gps_date[6] = year0;
-                    gps_date[7] = year1;
-                    break;
-                case DATE_FORMAT_US:
-                    gps_date[0] = month0;
-                    gps_date[1] = month1;
-                    gps_date[3] = day0;
-                    gps_date[4] = day1;
-                    gps_date[6] = year0;
-                    gps_date[7] = year1;
-                    break;
-                case DATE_FORMAT_ISO:
-                case DATE_FORMAT_ISO_DASH:
-                    gps_date[0] = year0;
-                    gps_date[1] = year1;
-                    gps_date[3] = month0;
-                    gps_date[4] = month1;
-                    gps_date[6] = day0;
-                    gps_date[7] = day1;
-                    break;
-            }
-            switch(gps_date_format)
-            {
-                default:
-                    gps_date[2] = '/';
-                    gps_date[5] = '/';
-                    break;
-                case DATE_FORMAT_UTC_DOT:
-                    gps_date[2] = '.';
-                    gps_date[5] = '.';
-                    break;
-                case DATE_FORMAT_ISO_DASH:
-                    gps_date[2] = '-';
-                    gps_date[5] = '-';
-                    break;
-            }
-            gps_date[8] = '\0';
-        }
-    } 
-    else if ((gps_model == GPS_MODEL_UNKNOWN) && strstr(line, "TXT") == line+3) 
-    {
-        bool model_found = false;
-        if (strstr(line, "AT6558F-5N")) {
-            // this is ATGM336H module
-            gps_model = GPS_MODEL_ATGM336H;
-            model_found = true;
-        }
-        else if(strstr(line, "HW UBX-G"))
-        {
-            gps_model = GPS_MODEL_NEO6M;
-            model_found = true;
-        }
-        else if(strstr(line, "HW UBX 9"))
-        {
-            gps_model = GPS_MODEL_NEOM9N;
-            model_found = true;
-        }
-        if(model_found && (ee_storage.gps_model != gps_model))
-        {   // Save changes
-            ee_storage.gps_model = gps_model;
-            EE_Write();
-        }
+    // Keep the start of the raw line for the debug screen ("GGA,1234")
+    if (strlen(line) > sizeof(gps_last_frame) + 3) {
+        strncpy(gps_last_frame, line + 3, sizeof(gps_last_frame) - 1);
+        gps_last_frame[sizeof(gps_last_frame) - 1] = '\0';
+        gps_last_frame_changed                     = true;
     }
-    // Store last received frame for debug purpose
-    if(strlen(line)>(sizeof(gps_last_frame)+3))
-    {
-        strncpy(gps_last_frame,line+3,sizeof(gps_last_frame)-1);
-        gps_last_frame_changed = true;
+
+    nmea_sentence_t sentence;
+    if (nmea_split(line, &sentence) != NMEA_OK) {
+        gps_nmea_errors++;
+        return;
     }
-    // Get reception time
+    // Only valid sentences count as a working receiver connection
     last_frame_receive_time = HAL_GetTick();
+
+    nmea_gga_t  gga;
+    nmea_rmc_t  rmc;
+    const char* text;
+    if (nmea_parse_gga(&sentence, &gga)) {
+        gps_handle_gga(&gga);
+    } else if (nmea_parse_rmc(&sentence, &rmc)) {
+        gps_handle_rmc(&rmc);
+    } else if (gps_model == GPS_MODEL_UNKNOWN && (text = nmea_txt_text(&sentence)) != NULL) {
+        gps_detect_model(text);
+    }
 }
 
 #define	SEND_BUFFER_SIZE	FIFO_BUFFER_SIZE
@@ -614,40 +395,42 @@ size_t  send_size;
 
 void gps_read()
 {
-    send_size = 0;
     uint8_t c;
-    while (fifo_read(&fifo_buffer_gps, &c)) {
-        gps_line[gps_line_len++] = c;
-        send_buf[send_size++]    = c;
+
+    // Bounded by send_buf; anything left stays in the FIFO for the next call
+    send_size = 0;
+    while (send_size < SEND_BUFFER_SIZE && fifo_read(&fifo_buffer_gps, &c)) {
+        send_buf[send_size++] = c;
         if (c == '\n') {
-            gps_line[gps_line_len] = '\0';
-            gps_parse(gps_line);
-            gps_line_len = 0;
-            continue;
-        }
-        if (gps_line_len >= MAX_GPS_LINE) {
-            gps_line_len = 0;
-            return;
+            if (!gps_line_overflow) {
+                gps_line[gps_line_len] = '\0';
+                gps_parse(gps_line);
+            }
+            gps_line_len      = 0;
+            gps_line_overflow = false;
+        } else if (gps_line_len < MAX_GPS_LINE - 1) {
+            gps_line[gps_line_len++] = c;
+        } else {
+            gps_line_overflow = true; // drop the rest of an over-long line
         }
     }
 
     if (send_size) {
         while (huart2.gState != HAL_UART_STATE_READY)
             ;
-        memcpy(gps_send_buf, send_buf, SEND_BUFFER_SIZE);
+        memcpy(gps_send_buf, send_buf, send_size);
         HAL_UART_Transmit_IT(&huart2, gps_send_buf, send_size);
     }
 
     send_size = 0;
-    while (fifo_read(&fifo_buffer_comm, &c)) {
+    while (send_size < SEND_BUFFER_SIZE && fifo_read(&fifo_buffer_comm, &c)) {
         send_buf[send_size++] = c;
     }
-    
+
     if (send_size) {
         while (huart3.gState != HAL_UART_STATE_READY)
             ;
-        memcpy(comm_send_buf, send_buf, SEND_BUFFER_SIZE);
+        memcpy(comm_send_buf, send_buf, send_size);
         HAL_UART_Transmit_IT(&huart3, comm_send_buf, send_size);
     }
-    
 }

@@ -38,11 +38,17 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     src/gps.c
     src/int.c
     src/menu.c
+    src/core/civil_time.c
+    src/core/display_clock.c
+    src/core/fmt.c
+    src/core/locator.c
+    src/core/nmea.c
 )
 
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
+    src
 )
 
 # Add linked libraries

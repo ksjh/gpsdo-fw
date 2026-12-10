@@ -9,6 +9,7 @@
 #include "LCD.h"
 #include "eeprom.h"
 #include "gps.h"
+#include "core/fmt.h"
 #include "stm32f1xx_hal_gpio.h"
 #include "int.h"
 #include "menu.h"
@@ -116,7 +117,6 @@ uint32_t    gps_baudrate = GPS_DEFAULT_BAUDRATE;
 baudrate    gps_baudrate_enum = BAUDRATE_9600;
 
 int8_t      gps_time_offset = 0;    // -14/+14
-int8_t      gps_day_offset  = 0;    // -1/+1
 
 #define         DATE_TIME_DURATION  5000 // Change date/time screen display every 5 seconds
 static uint32_t last_hour_date_screen_update = 0;
@@ -662,38 +662,14 @@ static void menu_draw()
                     LCD_Puts(0, 1, gps_longitude);
                     break;
                 case SCREEN_GPS_LATITUDE_DEC:
-                    {
-                    snprintf(screen_buffer, SCREEN_BUFFER_SIZE, "Lat.D:");
-                    LCD_Puts(1, 0, screen_buffer);
-                    const char *fmt = "%d.%d";
-                    double gps_latitude_double_abs = gps_latitude_double;
-                    if (gps_latitude_double < 0.0)
-                    {
-                            gps_latitude_double_abs *= -1.0;
-                            fmt = "-%d.%d";
-                    }
-                    double coord_int = floor(gps_latitude_double_abs);
-                    double coord_frac = (gps_latitude_double_abs - coord_int)*1000000;
-                    snprintf(screen_buffer, SCREEN_BUFFER_SIZE, fmt, ((int)coord_int), ((int)coord_frac));
+                    LCD_Puts(1, 0, "Lat.D:");
+                    fmt_fixed(screen_buffer, SCREEN_BUFFER_SIZE, gps_lat_e7 / 10, 6);
                     LCD_Puts(0, 1, screen_buffer);
-                    }
-                break;
+                    break;
                 case SCREEN_GPS_LONGITUDE_DEC:
-                    {
-                    snprintf(screen_buffer, SCREEN_BUFFER_SIZE, "Long.D:");
-                    LCD_Puts(1, 0, screen_buffer);
-                    const char *fmt = "%d.%d";
-                    double gps_longitude_double_abs = gps_longitude_double;
-                    if (gps_longitude_double < 0.0)
-                    {
-                            gps_longitude_double_abs *= -1.0;
-                            fmt = "-%d.%d";
-                    }
-                    double coord_int = floor(gps_longitude_double_abs);
-                    double coord_frac = (gps_longitude_double_abs - coord_int)*1000000;
-                    snprintf(screen_buffer, SCREEN_BUFFER_SIZE, fmt, ((int)coord_int), ((int)coord_frac));
+                    LCD_Puts(1, 0, "Long.D:");
+                    fmt_fixed(screen_buffer, SCREEN_BUFFER_SIZE, gps_lon_e7 / 10, 6);
                     LCD_Puts(0, 1, screen_buffer);
-                    }
                     break;
                 case SCREEN_GPS_LOCATOR:
                     snprintf(screen_buffer, SCREEN_BUFFER_SIZE, "Lcator:");
@@ -701,22 +677,14 @@ static void menu_draw()
                     LCD_Puts(0, 1, gps_locator);
                     break;
                 case SCREEN_GPS_ALTITUDE:
-                    {
-                        double alt_int = floor(gps_msl_altitude);
-                        double alt_frac = (gps_msl_altitude - alt_int)*10;
-                        LCD_Puts(1, 0, "Alt.:");
-                        snprintf(screen_buffer, SCREEN_BUFFER_SIZE, "%d.%d", ((int)alt_int), ((int)alt_frac));
-                        LCD_Puts(0, 1, screen_buffer);
-                    }
+                    LCD_Puts(1, 0, "Alt.:");
+                    fmt_fixed(screen_buffer, SCREEN_BUFFER_SIZE, gps_altitude_dm, 1);
+                    LCD_Puts(0, 1, screen_buffer);
                     break;
                 case SCREEN_GPS_GEOID:
-                    {
-                        double geoid_int = floor(gps_geoid_separation);
-                        double geoid_frac = (gps_geoid_separation - geoid_int)*10;
-                        LCD_Puts(1, 0, "Geoid:");
-                        snprintf(screen_buffer, SCREEN_BUFFER_SIZE, "%d.%d", ((int)geoid_int), ((int)geoid_frac));
-                        LCD_Puts(0, 1, screen_buffer);
-                    }
+                    LCD_Puts(1, 0, "Geoid:");
+                    fmt_fixed(screen_buffer, SCREEN_BUFFER_SIZE, gps_geoid_sep_dm, 1);
+                    LCD_Puts(0, 1, screen_buffer);
                     break;
                 case SCREEN_GPS_SATELITES:
                     LCD_Puts(1, 0, "Sat. #:");
