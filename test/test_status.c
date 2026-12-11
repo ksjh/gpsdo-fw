@@ -52,7 +52,7 @@ int main(void)
     CHECK(strstr(s, "ID=ksjh/gpsdo-fw;PROTO=1;FW=2.0-dev;UID=3A7F21C4") != NULL);
 
     // Typical status
-    status_report_t r = { 'L', 12345, -1234, 50012, 300, 12, 23, 1, 3600, 0, 3, 0, 7, 42, 'P', 0, 0, 0, 0 };
+    status_report_t r = { 'L', 12345, -1234, 50012, 300, 12, 23, 1, 3600, 0, 3, 0, 7, 42, 'P', 0, 0, 0, 0, { 0 }, { 0 } };
     n = status_build(s, sizeof(s), 91, &r);
     printf("%s", s);
     check_sentence(s, n, 91);
@@ -70,11 +70,23 @@ int main(void)
     check_sentence(s, n, 94);
     CHECK(strstr(s, ",94,QS=-1;QE=-10521;QC=3600;QA=0*") != NULL);
 
+    // 95: only reported constellations; nothing at all -> no sentence
+    for (int i = 0; i < 6; i++) r.sys_used[i] = r.sys_view[i] = -1;
+    CHECK_EQ_INT(status_build(s, sizeof(s), 95, &r), 0);
+    r.sys_used[0] = 9;  r.sys_view[0] = 12;
+    r.sys_used[3] = 12; r.sys_view[3] = 18;
+    r.sys_used[2] = -1; r.sys_view[2] = 3; // in view, no GSA
+    n = status_build(s, sizeof(s), 95, &r);
+    printf("%s", s);
+    check_sentence(s, n, 95);
+    CHECK(strstr(s, ",95,SG=9/12;SE=0/3;SC=12/18*") != NULL);
+
     // Worst case: every value at its widest, still within 61 text characters
     status_report_t w = { 'H', -500000000000LL, INT32_MIN, 65535, 65535, 255, 32767, 255,
                           UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-                          'G', -1, INT32_MIN, UINT32_MAX, UINT32_MAX };
-    for (unsigned id = 91; id <= 94; id++) {
+                          'G', -1, INT32_MIN, UINT32_MAX, UINT32_MAX,
+                          { 9999, 9999, 9999, 9999, 9999, 9999 }, { 9999, 9999, 9999, 9999, 9999, 9999 } };
+    for (unsigned id = 91; id <= 95; id++) {
         n = status_build(s, sizeof(s), id, &w);
         check_sentence(s, n, id);
     }

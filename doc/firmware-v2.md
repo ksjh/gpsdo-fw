@@ -90,6 +90,7 @@ sentence is used instead:
 | 92 | every second | `N=<satellites used>;Q=<fix quality>;L=<s locked>;H=<s holdover>;RF=<reference: G GNSS, P PPS only>;V=<satellites in view, empty if unknown>` |
 | 93 | every 10 s | `O=<outliers>;R=<resyncs>;E=<NMEA errors>;M=<missing PPS s>` |
 | 94 | every 10 s, with TIM-TP only | `QS=<sign 1/-1/0>;QE=<last qErr ps>;QC=<corrected samples>;QA=<pairing alarms>` |
+| 95 | every 10 s, while GSV/GSA are reported | `SG=<used>/<in view>;SR=..;SE=..;SC=..;SJ=..;SI=..` per constellation (RINEX letters, up to 99, only reported ones) |
 
 States: W wait for GPS, C calibrating, A acquire, T tracking, L locked,
 H holdover. X is the measured time error of the local timescale against the
@@ -104,7 +105,7 @@ $ZQTXT,01,01,92,N=12;Q=1;L=3600;H=0*7F
 $ZQTXT,01,01,93,O=3;R=0;E=7;M=42*45
 ```
 
-A program should interpret 91..94 only after it has seen
+A program should interpret 91..95 only after it has seen
 `ID=ksjh/gpsdo-fw` on the same port. New keys may be added within the same
 `PROTO`; `PROTO` changes when existing keys change meaning. The NMEA query
 `$CCZQQ,TXT*2E` (any talker in place of `CC`) is answered with sentence 90
@@ -121,6 +122,17 @@ higher baud rate is advisable.
 `tools/gpsdo_log.py` identifies the firmware and writes one CSV row per
 second (`--query` asks for the identification instead of waiting up to 60 s;
 `--selftest` checks the parser without hardware).
+
+### Host port and passthrough
+
+The host port (USART2, PA2/PA3) always runs at the configured GPS baud
+rate. Receiver → host: everything the receiver sends (NMEA and binary),
+with the ZQTXT sentences inserted between complete sentences/frames.
+Host → receiver: byte-transparent, so binary data such as RTCM 3
+corrections (e.g. from an NTRIP client) or u-center commands pass
+unchanged. The only intervention: a `$` byte starts a short hold (at most
+a few bytes or 20 ms) to recognise the `$ttZQQ,TXT` query; anything that
+does not match is passed on in order.
 
 ## Pure PPSDO operation (reference "PPS")
 

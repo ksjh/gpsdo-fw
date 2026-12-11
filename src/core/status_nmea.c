@@ -66,6 +66,24 @@ size_t status_build(char* out, size_t size, unsigned text_id, const status_repor
             snprintf(text, sizeof(text), "O=%lu;R=%lu;E=%lu;M=%lu", (unsigned long)r->outliers,
                      (unsigned long)r->resyncs, (unsigned long)r->nmea_errors, (unsigned long)r->missing_pps);
             break;
+        case STATUS_SATS_TEXT_ID: {
+            static const char letters[6] = { 'G', 'R', 'E', 'C', 'J', 'I' };
+            size_t            n          = 0;
+            text[0]                      = '\0';
+            for (int i = 0; i < 6; i++) {
+                if (r->sys_view[i] <= 0 && r->sys_used[i] <= 0) {
+                    continue; // not reported
+                }
+                // Keys "S" + RINEX letter, unique across all status sentences
+                const int u = r->sys_used[i] < 0 ? 0 : (r->sys_used[i] > 99 ? 99 : r->sys_used[i]);
+                const int w = r->sys_view[i] < 0 ? 0 : (r->sys_view[i] > 99 ? 99 : r->sys_view[i]);
+                n += (size_t)snprintf(text + n, sizeof(text) - n, "%sS%c=%d/%d", n ? ";" : "", letters[i], u, w);
+            }
+            if (n == 0) {
+                return 0; // nothing to report
+            }
+            break;
+        }
         case STATUS_QERR_TEXT_ID:
             snprintf(text, sizeof(text), "QS=%d;QE=%ld;QC=%lu;QA=%lu", r->qerr_sign, (long)r->qerr_last_ps,
                      (unsigned long)r->qerr_corrected, (unsigned long)r->qerr_alarms);

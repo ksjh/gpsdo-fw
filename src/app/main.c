@@ -284,6 +284,12 @@ static void send_status(void)
     r.qerr_last_ps   = q->last_q_ps;
     r.qerr_corrected = q->corrected;
     r.qerr_alarms    = q->pairing_alarms;
+    for (int i = 0; i < 6; i++) {
+        int used, view;
+        gnss_sats_system(i, &used, &view);
+        r.sys_used[i] = (int16_t)used;
+        r.sys_view[i] = (int16_t)view;
+    }
 
     if (status_count % ID_PERIOD_S == 0) {
         send_id();
@@ -294,6 +300,9 @@ static void send_status(void)
     if (status_count % DIAG_PERIOD_S == 0 && status_build(s, sizeof(s), STATUS_DIAG_TEXT_ID, &r)) gnss_host_send(s);
     if (status_count % DIAG_PERIOD_S == 0 && g->tim_tp > 0 && status_build(s, sizeof(s), STATUS_QERR_TEXT_ID, &r)) {
         gnss_host_send(s);
+    }
+    if (status_count % DIAG_PERIOD_S == 0 && status_build(s, sizeof(s), STATUS_SATS_TEXT_ID, &r)) {
+        gnss_host_send(s); // only built while constellations are reported
     }
     status_count++;
 }

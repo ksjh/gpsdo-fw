@@ -10,6 +10,8 @@ host port, between the passed-through receiver sentences:
   93  O=outliers;R=resyncs;E=NMEA errors;M=missing PPS s          (every 10 s)
   94  QS=qErr sign;QE=last qErr ps;QC=corrected;QA=pairing alarms
       (every 10 s, only with a u-blox receiver sending TIM-TP)
+  95  SG/SR/SE/SC/SJ/SI=used/in view per constellation (every 10 s, only
+      reported constellations)
 
 With a u-blox receiver the passthrough also carries binary UBX frames; a
 status sentence directly behind one is found within the "line".
@@ -32,7 +34,7 @@ from functools import reduce
 
 SIGNATURE = "ksjh/gpsdo-fw"
 SUPPORTED_PROTO = 1
-COLUMNS = ["host_time_utc", "uid", "S", "X", "F", "P", "T", "N", "Q", "L", "H", "RF", "V", "O", "R", "E", "M", "QS", "QE", "QC", "QA"]
+COLUMNS = ["host_time_utc", "uid", "S", "X", "F", "P", "T", "N", "Q", "L", "H", "RF", "V", "O", "R", "E", "M", "QS", "QE", "QC", "QA", "SG", "SR", "SE", "SC", "SJ", "SI"]
 
 
 def checksum(body: str) -> str:
@@ -109,7 +111,7 @@ class Monitor:
             record.update(self.diag)
             self.current = None
             return record
-        elif text_id in (93, 94):
+        elif text_id in (93, 94, 95):
             self.diag.update(values)
         return None
 
