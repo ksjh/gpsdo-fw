@@ -45,4 +45,8 @@ uint32_t timebase_edge_count(void);
 // Call from the 1 ms tick: ends the 100 ms output pulse
 void timebase_tick(void);
 
+// Stops the PPS output (low) and the capture after a clock failure; the
+// PWM outputs keep their duty cycle, so EFC and contrast stay as they were.
+void timebase_halt(void);
+
 #endif

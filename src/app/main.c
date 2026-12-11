@@ -350,6 +350,33 @@ static void process_pps(void)
 
 // ---------------------------------------------------------------- main
 
+#define HSE_STABLE_MS 1000u // 10 MHz back for this long: restart cleanly
+
+// No 10 MHz (at start-up or lost while running): outputs off, show the error
+// and wait for the OCXO; once its clock is back and stable, restart, as
+// timers and baud rates were set up for 70 MHz.
+static void no_clock_loop(void)
+{
+    timebase_halt();
+    board_gps_lock(0);
+    board_freq_lock(0);
+    app.mode = MODE_NO_CLOCK;
+    ui_init();
+    uint32_t hse_ok_ms = 0;
+    for (;;) {
+        ui_update();
+        delay_ms(100);
+        if (system_hse_probe()) {
+            hse_ok_ms += 100u;
+            if (hse_ok_ms >= HSE_STABLE_MS) {
+                NVIC_SystemReset();
+            }
+        } else {
+            hse_ok_ms = 0;
+        }
+    }
+}
+
 static void tick_1ms(void)
 {
     input_tick();
@@ -368,12 +395,7 @@ int main(void)
     app.uid = settings_crc32((const uint8_t*)MCU_UID_ADDRESS, 12);
     settings_read();
     if (!clock_ok) {
-        app.mode = MODE_NO_CLOCK;
-        ui_init();
-        for (;;) {
-            ui_update(); // shows the error
-            delay_ms(100);
-        }
+        no_clock_loop(); // timers not started yet: halting them is harmless
     }
 
     app.mode = MODE_WAIT_GPS;
@@ -390,6 +412,9 @@ int main(void)
 
     last_sample_ms = last_uptime_ms = system_ms();
     for (;;) {
+        if (system_clock_lost()) {
+            no_clock_loop();
+        }
         gnss_poll();
         process_pps();
 

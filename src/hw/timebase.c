@@ -221,3 +221,13 @@ void timebase_set_contrast(uint8_t percent) { TIM1->CCR3 = contrast_ccr(percent)
 void timebase_set_output_offset(int32_t ticks) { output_offset = ticks; }
 
 uint32_t timebase_edge_count(void) { return edge_count; }
+
+void timebase_halt(void)
+{
+    NVIC_DisableIRQ(TIM2_IRQn);
+    NVIC_DisableIRQ(TIM1_CC_IRQn);
+    TIM2->DIER   = 0;
+    TIM1->DIER   = 0;
+    TIM3->CCMR2  = (OCM_FORCE_INACTIVE << TIM_CCMR2_OC4M_Pos);
+    pulse_active = false;
+}

@@ -27,6 +27,12 @@ test/       host tests and the OCXO/GPS simulation model
 
 1. Boot: 10 MHz present? Otherwise "NO 10MHz / OCXO?" (the MCU then stays
    on its internal RC oscillator, which is enough for this message).
+   If the 10 MHz fails later, the clock security system switches the MCU to
+   the internal oscillator: PPS output and capture stop, the lock outputs
+   go inactive, the EFC voltage and contrast stay as they were, and the
+   same message appears. The host port falls silent (its baud rate would
+   be wrong). Once the 10 MHz is back and stable for 1 s, the firmware
+   restarts by itself; settings and calibration are kept.
 2. Wait for GPS fix and PPS for 10 s ("NoFix", "No PPS", "GPS ok").
 3. Without a stored calibration: calibration (state "Cal" + stage C/W/F +
    minutes; typically 7–15 min, longer while the OCXO warms up).

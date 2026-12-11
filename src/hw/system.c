@@ -4,6 +4,7 @@
 
 static volatile uint32_t ms_counter;
 static void (*hook)(void);
+static volatile bool clock_lost;
 
 bool system_clock_init(void)
 {
@@ -30,7 +31,34 @@ bool system_clock_init(void)
     while ((RCC->CFGR & RCC_CFGR_SWS) != RCC_CFGR_SWS_PLL) {
     }
     SystemCoreClock = BOARD_HCLK_HZ;
+
+    // Clock security system: detects a failing 10 MHz from now on
+    RCC->CR |= RCC_CR_CSSON;
     return true;
+}
+
+void NMI_Handler(void)
+{
+    if (RCC->CIR & RCC_CIR_CSSF) {
+        // The hardware has already switched SYSCLK to HSI (8 MHz) and
+        // stopped HSE and the PLL. Keep the millisecond clock right.
+        RCC->CIR |= RCC_CIR_CSSC;
+        SystemCoreClock = 8000000u;
+        SysTick->LOAD   = SystemCoreClock / 1000u - 1u;
+        SysTick->VAL    = 0;
+        clock_lost      = true;
+    }
+}
+
+bool system_clock_lost(void) { return clock_lost; }
+
+bool system_hse_probe(void)
+{
+    if (!(RCC->CR & RCC_CR_HSEON)) {
+        RCC->CR |= RCC_CR_HSEBYP;
+        RCC->CR |= RCC_CR_HSEON;
+    }
+    return (RCC->CR & RCC_CR_HSERDY) != 0;
 }
 
 void system_tick_init(void (*tick_hook)(void))
