@@ -1,5 +1,10 @@
 ## Alternative firmware for the BH3SAP GPSDO
 
+> **Note:** The firmware redesign developed in this fork (branch `redesign`) has
+> moved to its own project, **[zqclock](https://github.com/ksjh/zqclock)**
+> (GPLv3, full history included). Further development happens there. This fork
+> stays as an archive of the earlier firmware.
+
 This is an alternative firmware for the BH3SAP GPSDO sold on various platforms forked from [fredzo's version](https://github.com/fredzo/gpsdo-fw) with some [experimental features](https://github.com/ksjh/gpsdo-fw/wiki/Experimental-gpsdo%E2%80%90fw).
 
 ![Image of the GPSDO running this firmware](https://github.com/fredzo/gpsdo-fw/blob/main/doc/gpsdo.jpg?raw=true)
