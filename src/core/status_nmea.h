@@ -9,7 +9,7 @@
  *       ID=ksjh/gpsdo-fw;PROTO=1;FW=<version>;UID=<8 hex digits>
  *   91  every second: S=<state>;X=<time error ns>;F=<frequency ppb>;P=<pwm>;T=<tau s>
  *   92  every second: N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>;
- *       RF=<reference: G GNSS, P PPS only>
+ *       RF=<reference: G GNSS, P PPS only>;V=<satellites in view, empty if unknown>
  *   93  every 10 s:   O=<PPS outliers>;R=<timebase resyncs>;E=<NMEA errors>;M=<missing PPS s>
  *   94  every 10 s, only once u-blox TIM-TP messages have been received:
  *       QS=<qErr sign in use: 1 phase-qErr, -1 phase+qErr, 0 none>;QE=<last qErr ps>;
@@ -47,6 +47,7 @@ typedef struct {
     uint16_t pwm;
     uint16_t tau_s;
     uint8_t  sats;
+    int16_t  sats_view;    // satellites in view (GSV), -1 unknown
     uint8_t  fix_quality;
     uint32_t locked_s;
     uint32_t holdover_s;

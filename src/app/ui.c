@@ -281,15 +281,27 @@ static void draw_status(void)
             }
             break;
         }
-        case SCR_GPS:
-            snprintf(r0, sizeof(r0), "Sat%2u Q%u", g->sats, g->fix_quality);
-            if (g->hdop_valid) {
-                fmt_fixed(t, sizeof(t), g->hdop_centi, 2);
-                snprintf(r1, sizeof(r1), "HDOP%s", t);
+        case SCR_GPS: {
+            // Satellites used (GGA) / in view (GSV), fix quality, HDOP
+            const int view = gnss_sats_in_view();
+            if (view >= 0) {
+                snprintf(r0, sizeof(r0), "Sat%2u/%u", g->sats, (unsigned)(view > 99 ? 99 : view));
             } else {
-                snprintf(r1, sizeof(r1), "HDOP -");
+                snprintf(r0, sizeof(r0), "Sat%2u/-", g->sats);
+            }
+            if (g->hdop_valid) {
+                // two decimals below 10, one above: "Q1 H0.92", "Q1 H12.3"
+                if (g->hdop_centi < 1000) {
+                    fmt_fixed(t, sizeof(t), g->hdop_centi, 2);
+                } else {
+                    fmt_fixed(t, sizeof(t), (g->hdop_centi + 5) / 10, 1);
+                }
+                snprintf(r1, sizeof(r1), "Q%u H%s", g->fix_quality, t);
+            } else {
+                snprintf(r1, sizeof(r1), "Q%u H-", g->fix_quality);
             }
             break;
+        }
         case SCR_DIAG:
             // O PPS outliers, R timebase resyncs, E NMEA errors, M missing PPS seconds
             snprintf(r0, sizeof(r0), "O%lu R%lu", (unsigned long)app.pll.outliers_total, (unsigned long)app.timebase_resyncs);

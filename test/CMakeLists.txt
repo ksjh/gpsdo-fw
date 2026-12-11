@@ -62,3 +62,5 @@ target_link_libraries(test_qerr ocxo_sim)
 add_executable(ui_preview ui_preview.c ${CORE_DIR}/../app/ui.c ${CORE_DIR}/fmt.c ${CORE_DIR}/pll.c
                ${CORE_DIR}/calibration.c ${CORE_DIR}/settings.c ${CORE_DIR}/qerr.c ${CORE_DIR}/linfit.c)
 target_include_directories(ui_preview PRIVATE ${CORE_DIR}/..)
+
+add_core_test(sats_view ${CORE_DIR}/sats_view.c ${CORE_DIR}/nmea.c)

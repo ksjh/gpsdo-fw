@@ -270,6 +270,7 @@ static void send_status(void)
     r.pwm         = app.pwm;
     r.tau_s       = app.mode == MODE_RUNNING ? pll_tau(&app.pll) : 0;
     r.sats        = g->sats;
+    r.sats_view   = (int16_t)gnss_sats_in_view();
     r.fix_quality = g->fix_quality;
     r.ref         = app.settings.ref_mode == REF_PPS ? 'P' : 'G';
     r.locked_s    = app_locked_s();

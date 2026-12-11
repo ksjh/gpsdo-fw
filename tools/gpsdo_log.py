@@ -6,7 +6,7 @@ host port, between the passed-through receiver sentences:
 
   90  ID=ksjh/gpsdo-fw;PROTO=1;FW=...;UID=...   (start-up, every 60 s, on query)
   91  S=state;X=time error ns;F=frequency ppb;P=pwm;T=tau s     (every second)
-  92  N=satellites;Q=fix quality;L=s locked;H=s holdover;RF=reference G/P  (every second)
+  92  N=sats used;Q=fix quality;L=s locked;H=s holdover;RF=reference G/P;V=sats in view (every second)
   93  O=outliers;R=resyncs;E=NMEA errors;M=missing PPS s          (every 10 s)
   94  QS=qErr sign;QE=last qErr ps;QC=corrected;QA=pairing alarms
       (every 10 s, only with a u-blox receiver sending TIM-TP)
@@ -32,7 +32,7 @@ from functools import reduce
 
 SIGNATURE = "ksjh/gpsdo-fw"
 SUPPORTED_PROTO = 1
-COLUMNS = ["host_time_utc", "uid", "S", "X", "F", "P", "T", "N", "Q", "L", "H", "RF", "O", "R", "E", "M", "QS", "QE", "QC", "QA"]
+COLUMNS = ["host_time_utc", "uid", "S", "X", "F", "P", "T", "N", "Q", "L", "H", "RF", "V", "O", "R", "E", "M", "QS", "QE", "QC", "QA"]
 
 
 def checksum(body: str) -> str:

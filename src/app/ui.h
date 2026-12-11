@@ -4,7 +4,7 @@
  * Status screens (turn to switch):
  *   time + state, date + state, lock history, frequency offset (f, ppb,
  *   always signed), EFC PWM, time error + loop time constant, u-blox qErr,
- *   satellites + HDOP, diagnostics, latitude, longitude, locator,
+ *   satellites used/in view + fix quality + HDOP, diagnostics, latitude, longitude, locator,
  *   altitude, calibration, version + uptime, unit ID.
  *   With the PPS-only reference the time screen shows "PPS only" and the
  *   screens that need receiver data (date, qErr, satellites, position) are

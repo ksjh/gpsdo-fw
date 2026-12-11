@@ -6,6 +6,7 @@
 #include "core/host_filter.h"
 #include "core/locator.h"
 #include "core/nmea.h"
+#include "core/sats_view.h"
 #include "core/settings.h"
 #include "core/status_nmea.h"
 #include "core/ubx.h"
@@ -34,6 +35,7 @@ static gnss_demux_t    demux;
 static uint32_t        last_reconfigure_ms;
 
 static qerr_t   qerr;
+static sats_view_t sats_view;
 static uint8_t  qerr_mode;
 static bool     pps_only;
 static bool     listen_only;
@@ -63,6 +65,7 @@ void gnss_init(uint32_t baud)
     host_filter_init(&host_filter);
     gnss_demux_init(&demux);
     qerr_init(&qerr);
+    sats_view_init(&sats_view);
 }
 
 void gnss_set_qerr_mode(uint8_t mode) { qerr_mode = mode; }
@@ -105,6 +108,8 @@ static void flush_host_queue(void)
 }
 
 const gnss_status_t* gnss_status(void) { return &st; }
+
+int gnss_sats_in_view(void) { return sats_view_total(&sats_view, system_ms()); }
 
 bool gnss_has_fix(uint32_t max_age_ms)
 {
@@ -227,6 +232,8 @@ static void parse_line(char* line) // split in place: the demux is done with it
         update_clock(&rmc.time);
     } else if ((text = nmea_txt_text(&s)) != NULL) {
         detect_model(text);
+    } else {
+        sats_view_update(&sats_view, &s, system_ms());
     }
 }
 

@@ -42,6 +42,9 @@ void                 gnss_init(uint32_t baud);
 void                 gnss_poll(void);
 const gnss_status_t* gnss_status(void);
 bool                 gnss_has_fix(uint32_t max_age_ms);
+// Satellites in view over all constellations (GSV); -1 if not reported.
+// Satellites used are gnss_status()->sats (GGA).
+int                  gnss_sats_in_view(void);
 void                 gnss_set_display(int8_t utc_offset_h, uint8_t date_format);
 // Tells a known receiver to switch, then changes the UART
 void                 gnss_set_baud(uint32_t baud);

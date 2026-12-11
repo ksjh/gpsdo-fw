@@ -32,6 +32,8 @@ uint32_t       timebase_edge_count(void) { return edges; }
 void           timebase_set_contrast(uint8_t c) { (void)c; }
 const gnss_status_t* gnss_status(void) { return &gs; }
 bool           gnss_has_fix(uint32_t a) { (void)a; return fix; }
+static int     view = -1;
+int            gnss_sats_in_view(void) { return view; }
 qerr_t*        gnss_qerr(void) { return &qe; }
 void           gnss_set_baud(uint32_t b) { (void)b; }
 uint32_t       app_locked_s(void) { return app.locked ? app.uptime_s - app.locked_since_s : 0; }
@@ -71,7 +73,7 @@ int main(void)
     ui_init();
     app.mode = MODE_WAIT_GPS; fix = false; app.pps_present = false; show("wait, no fix, no PPS");
     app.pps_present = true; show("wait, PPS but no fix yet");
-    strcpy(gs.time, "10:42:07"); fix = true; gs.fix_quality = 1; gs.sats = 9; show("wait, fix + PPS (10 s)");
+    strcpy(gs.time, "10:42:07"); fix = true; gs.fix_quality = 1; gs.sats = 9; view = 23; show("wait, fix + PPS (10 s)");
     strcpy(gs.date, "11/12/26");
     app.mode = MODE_CALIBRATING; app.cal.state = 0; app.cal.elapsed_s = 40; show("calibration coarse");
     app.cal.state = 2; app.cal.elapsed_s = 600; show("calibration warm-up");
@@ -93,7 +95,7 @@ int main(void)
     show("holdover (no PPS)");
 
     puts("\n=== PPS only (Ref = PPS): initialisation and running");
-    memset(&gs, 0, sizeof gs); memset(&qe, 0, sizeof qe); fix = false;
+    memset(&gs, 0, sizeof gs); memset(&qe, 0, sizeof qe); fix = false; view = -1;
     app.settings.ref_mode = REF_PPS; app.settings.cal_valid = 0; app.holdover = false; app.locked = false;
     app.mode = MODE_WAIT_GPS; app.pps_present = false; show("wait, no PPS");
     app.pps_present = true; show("wait, PPS present (10 s)");

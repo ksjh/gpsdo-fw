@@ -93,6 +93,7 @@ add_executable(gpsdo2
     src/core/ubx.c
     src/core/gnss_demux.c
     src/core/qerr.c
+    src/core/sats_view.c
     lib/stm32/startup_stm32f103xb.s
     lib/stm32/Core/Src/system_stm32f1xx.c
 )

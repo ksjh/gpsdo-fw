@@ -47,7 +47,7 @@ test/       host tests and the OCXO/GPS simulation model
 Turn to switch status screens: time, date (both with state), lock history
 (time locked or in holdover, number of lock losses), frequency offset
 (`f ppb`, always signed, e.g. `+1.234`), EFC PWM, time error and loop
-time constant, u-blox qErr, satellites and HDOP, diagnostics,
+time constant, u-blox qErr, satellites (used/in view, e.g. `Sat 9/23`) with fix quality and HDOP, diagnostics,
 latitude, longitude, locator, altitude, calibration, version and uptime,
 unit ID. With the PPS-only reference, the time screen shows "PPS only"
 instead of the time, and the date, qErr, satellite and position screens
@@ -75,7 +75,7 @@ sentence is used instead:
 |---|---|---|
 | 90 | start-up, every 60 s, on query | `ID=ksjh/gpsdo-fw;PROTO=1;FW=<version>;UID=<8 hex>` |
 | 91 | every second | `S=<state>;X=<time error ns>;F=<frequency ppb>;P=<PWM>;T=<tau s>` |
-| 92 | every second | `N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>;RF=<reference: G GNSS, P PPS only>` |
+| 92 | every second | `N=<satellites used>;Q=<fix quality>;L=<s locked>;H=<s holdover>;RF=<reference: G GNSS, P PPS only>;V=<satellites in view, empty if unknown>` |
 | 93 | every 10 s | `O=<outliers>;R=<resyncs>;E=<NMEA errors>;M=<missing PPS s>` |
 | 94 | every 10 s, with TIM-TP only | `QS=<sign 1/-1/0>;QE=<last qErr ps>;QC=<corrected samples>;QA=<pairing alarms>` |
 
