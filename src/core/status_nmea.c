@@ -54,8 +54,8 @@ size_t status_build(char* out, size_t size, unsigned text_id, const status_repor
             break;
         }
         case STATUS_GNSS_TEXT_ID:
-            snprintf(text, sizeof(text), "N=%u;Q=%u;L=%lu;H=%lu", r->sats, r->fix_quality, (unsigned long)r->locked_s,
-                     (unsigned long)r->holdover_s);
+            snprintf(text, sizeof(text), "N=%u;Q=%u;L=%lu;H=%lu;RF=%c", r->sats, r->fix_quality,
+                     (unsigned long)r->locked_s, (unsigned long)r->holdover_s, r->ref == 'P' ? 'P' : 'G');
             break;
         case STATUS_DIAG_TEXT_ID:
             snprintf(text, sizeof(text), "O=%lu;R=%lu;E=%lu;M=%lu", (unsigned long)r->outliers,

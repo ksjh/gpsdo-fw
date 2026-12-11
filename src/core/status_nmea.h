@@ -8,7 +8,8 @@
  *   90  identification, at start-up, every 60 s and on query:
  *       ID=ksjh/gpsdo-fw;PROTO=1;FW=<version>;UID=<8 hex digits>
  *   91  every second: S=<state>;X=<time error ns>;F=<frequency ppb>;P=<pwm>;T=<tau s>
- *   92  every second: N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>
+ *   92  every second: N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>;
+ *       RF=<reference: G GNSS, P PPS only>
  *   93  every 10 s:   O=<PPS outliers>;R=<timebase resyncs>;E=<NMEA errors>;M=<missing PPS s>
  *   94  every 10 s, only once u-blox TIM-TP messages have been received:
  *       QS=<qErr sign in use: 1 phase-qErr, -1 phase+qErr, 0 none>;QE=<last qErr ps>;
@@ -53,6 +54,7 @@ typedef struct {
     uint32_t resyncs;
     uint32_t nmea_errors;
     uint32_t missing_pps;
+    char     ref;          // 'G' GNSS, 'P' PPS only
     int8_t   qerr_sign;
     int32_t  qerr_last_ps;
     uint32_t qerr_corrected;

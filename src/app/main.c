@@ -7,7 +7,8 @@
  *
  * Once per second a sample (valid or not) goes to the calibration or the
  * PLL. A PPS sample is valid if the receiver reported a fix within the last
- * 5 s. Seconds without a capture count as invalid samples, so both see a
+ * 5 s, or, with the reference set to "PPS only" (pure PPSDO, no receiver),
+ * whenever a PPS was captured. Seconds without a capture count as invalid samples, so both see a
  * regular 1 s sample stream.
  */
 #include "app.h"
@@ -99,6 +100,7 @@ void app_settings_changed(void)
     timebase_set_output_offset(pps_offset_ticks());
     gnss_set_display(app.settings.utc_offset_h, app.settings.date_format);
     gnss_set_qerr_mode(app.settings.qerr_mode);
+    gnss_set_pps_only(app.settings.ref_mode == REF_PPS);
     request_save();
 }
 
@@ -167,6 +169,12 @@ static void update_lock_history(void)
     }
     app.locked   = locked;
     app.holdover = hold;
+}
+
+// Whether a captured PPS may discipline the oscillator
+static bool reference_ok(void)
+{
+    return app.settings.ref_mode == REF_PPS || gnss_has_fix(FIX_MAX_AGE_MS);
 }
 
 static void feed(bool valid, int64_t phase_ps)
@@ -262,6 +270,7 @@ static void send_status(void)
     r.tau_s       = app.mode == MODE_RUNNING ? pll_tau(&app.pll) : 0;
     r.sats        = g->sats;
     r.fix_quality = g->fix_quality;
+    r.ref         = app.settings.ref_mode == REF_PPS ? 'P' : 'G';
     r.locked_s    = app_locked_s();
     r.holdover_s  = app_holdover_s();
     r.outliers    = app.pll.outliers_total;
@@ -300,7 +309,7 @@ static void process_pps(void)
         last_capture_ms      = system_ms();
         app.timebase_resyncs = tracker.resyncs;
         app.phase_raw_ps     = ts_ticks_to_ps(ticks);
-        const bool valid     = gnss_has_fix(FIX_MAX_AGE_MS);
+        const bool valid     = reference_ok();
 
         // Receiver granularity (saw-tooth) from u-blox TIM-TP: paired by the
         // capture time, applied once the corrector has found the sign
@@ -308,8 +317,8 @@ static void process_pps(void)
         if (r == TS_FIRST || seconds > 1u) {
             qerr_gap(q);
         }
-        app.phase_ps = (app.settings.qerr_mode == QERR_MODE_AUTO) ? qerr_apply(q, raw.ms, app.phase_raw_ps)
-                                                                 : app.phase_raw_ps;
+        const bool use_qerr = app.settings.qerr_mode == QERR_MODE_AUTO && app.settings.ref_mode == REF_GNSS;
+        app.phase_ps        = use_qerr ? qerr_apply(q, raw.ms, app.phase_raw_ps) : app.phase_raw_ps;
 
         if (r == TS_FIRST && app.mode == MODE_CALIBRATING) {
             // Phase continuity lost: the calibration cannot use this run
@@ -373,6 +382,7 @@ int main(void)
     gnss_init(app.settings.gps_baud);
     gnss_set_display(app.settings.utc_offset_h, app.settings.date_format);
     gnss_set_qerr_mode(app.settings.qerr_mode);
+    gnss_set_pps_only(app.settings.ref_mode == REF_PPS);
     ts_tracker_reset(&tracker);
     ui_init();
 
@@ -387,7 +397,7 @@ int main(void)
             app.uptime_s++;
         }
         app.pps_present = tracker.init && (now - last_capture_ms) < 2000u;
-        board_gps_lock(app.pps_present && gnss_has_fix(FIX_MAX_AGE_MS));
+        board_gps_lock(app.pps_present && reference_ok());
         board_freq_lock(app.mode == MODE_RUNNING && pll_state(&app.pll) == PLL_LOCKED);
 
         if (gnss_take_id_query()) {

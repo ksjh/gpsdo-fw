@@ -35,6 +35,7 @@ static uint32_t        last_reconfigure_ms;
 
 static qerr_t   qerr;
 static uint8_t  qerr_mode;
+static bool     pps_only;
 static uint32_t first_sentence_ms;
 static uint8_t  probe_tries;
 static uint32_t last_probe_ms;
@@ -64,6 +65,8 @@ void gnss_init(uint32_t baud)
 }
 
 void gnss_set_qerr_mode(uint8_t mode) { qerr_mode = mode; }
+
+void gnss_set_pps_only(bool on) { pps_only = on; }
 
 qerr_t* gnss_qerr(void) { return &qerr; }
 
@@ -253,7 +256,7 @@ static void send_to_receiver(const uint8_t* frame, size_t len)
 // while triggers new attempts.
 static void configure_ublox(uint32_t now)
 {
-    if (qerr_mode != QERR_MODE_AUTO || first_sentence_ms == 0 || now - first_sentence_ms < PROBE_START_MS ||
+    if (pps_only || qerr_mode != QERR_MODE_AUTO || first_sentence_ms == 0 || now - first_sentence_ms < PROBE_START_MS ||
         now - last_host_rx_ms < HOST_QUIET_MS) {
         return;
     }
@@ -326,7 +329,7 @@ void gnss_poll(void)
     const uint32_t now  = system_ms();
     configure_ublox(now);
     const uint32_t last = st.last_sentence_ms > last_reconfigure_ms ? st.last_sentence_ms : last_reconfigure_ms;
-    if (now - last > RECONFIGURE_MS) {
+    if (!pps_only && now - last > RECONFIGURE_MS) {
         uart_init(UART_GPS, baud_rate);
         uart_init(UART_HOST, baud_rate);
         last_reconfigure_ms = now;

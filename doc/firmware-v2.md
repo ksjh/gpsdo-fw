@@ -50,7 +50,7 @@ PPS (all since start-up).
 Click opens the menu. Main level: UTC offset, date format, contrast,
 "Advanced", exit. Advanced: PPS output offset (ns, for cable and input
 delays), final loop time constant, GPS baud rate, status output on/off,
-qErr correction (Auto/Off), recalibration, back. Click edits/applies (and saves), a long press anywhere
+qErr correction (Auto/Off), reference (GNSS/PPS), recalibration, back. Click edits/applies (and saves), a long press anywhere
 returns to the time screen.
 
 ## Status output on the host port
@@ -65,7 +65,7 @@ sentence is used instead:
 |---|---|---|
 | 90 | start-up, every 60 s, on query | `ID=ksjh/gpsdo-fw;PROTO=1;FW=<version>;UID=<8 hex>` |
 | 91 | every second | `S=<state>;X=<time error ns>;F=<frequency ppb>;P=<PWM>;T=<tau s>` |
-| 92 | every second | `N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>` |
+| 92 | every second | `N=<satellites>;Q=<fix quality>;L=<s locked>;H=<s holdover>;RF=<reference: G GNSS, P PPS only>` |
 | 93 | every 10 s | `O=<outliers>;R=<resyncs>;E=<NMEA errors>;M=<missing PPS s>` |
 | 94 | every 10 s, with TIM-TP only | `QS=<sign 1/-1/0>;QE=<last qErr ps>;QC=<corrected samples>;QA=<pairing alarms>` |
 
@@ -99,6 +99,30 @@ higher baud rate is advisable.
 `tools/gpsdo_log.py` identifies the firmware and writes one CSV row per
 second (`--query` asks for the identification instead of waiting up to 60 s;
 `--selftest` checks the parser without hardware).
+
+## Pure PPSDO operation (reference "PPS")
+
+The firmware also disciplines the OCXO to a bare PPS, without any receiver
+data: remove the internal GPS module, feed the PPS into the existing PPS
+SMA (the node that leads to PA8, 3.3 V logic) and set Advanced > Ref to
+"PPS".
+
+- A captured PPS counts as valid without a fix; calibration, PLL,
+  outlier rejection, holdover and lock history work as with GNSS. A
+  missing PPS is holdover, as before.
+- No time of day or date: the time and date screens show dashes, and the
+  GPS screens stay empty. The wait screen shows "PPS ok" / "No PPS".
+- No u-blox probing, no qErr correction, and no periodic UART restarts
+  for lack of sentences (the host port stays undisturbed).
+- The GPS lock output PA0 means "PPS present" in this mode.
+- Status: sentence 92 carries `RF=P`; ZQTXT output on the host port works
+  as usual.
+- The firmware cannot check whether the PPS source is itself
+  synchronised: an unsynchronised PPS (e.g. a receiver without a fix that
+  still pulses) is followed just the same. That is the user's
+  responsibility in this mode.
+- The setting is stored with the others (settings record version 3; an
+  older record is replaced by defaults, which means a new calibration).
 
 ## u-blox timing receivers (qErr)
 

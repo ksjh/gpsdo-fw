@@ -58,6 +58,10 @@ bool gnss_take_id_query(void);
 // TIM-TP output is enabled on u-blox receivers; TIM-TP data always go to
 // the qErr corrector, which the caller applies to the PPS phase.
 void    gnss_set_qerr_mode(uint8_t mode);
+
+// Pure PPSDO operation (no receiver on the GPS port): no u-blox probing and
+// no periodic UART restarts for lack of sentences.
+void gnss_set_pps_only(bool pps_only);
 qerr_t* gnss_qerr(void);
 
 #endif

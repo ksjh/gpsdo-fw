@@ -52,7 +52,7 @@ int main(void)
     CHECK(strstr(s, "ID=ksjh/gpsdo-fw;PROTO=1;FW=2.0-dev;UID=3A7F21C4") != NULL);
 
     // Typical status
-    status_report_t r = { 'L', 12345, -1234, 50012, 300, 12, 1, 3600, 0, 3, 0, 7, 42, 0, 0, 0, 0 };
+    status_report_t r = { 'L', 12345, -1234, 50012, 300, 12, 1, 3600, 0, 3, 0, 7, 42, 'P', 0, 0, 0, 0 };
     n = status_build(s, sizeof(s), 91, &r);
     printf("%s", s);
     check_sentence(s, n, 91);
@@ -60,6 +60,7 @@ int main(void)
     n = status_build(s, sizeof(s), 92, &r);
     printf("%s", s);
     check_sentence(s, n, 92);
+    CHECK(strstr(s, ";RF=P*") != NULL);
     n = status_build(s, sizeof(s), 93, &r);
     printf("%s", s);
     check_sentence(s, n, 93);
@@ -72,7 +73,7 @@ int main(void)
     // Worst case: every value at its widest, still within 61 text characters
     status_report_t w = { 'H', -500000000000LL, INT32_MIN, 65535, 65535, 255, 255,
                           UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-                          -1, INT32_MIN, UINT32_MAX, UINT32_MAX };
+                          'G', -1, INT32_MIN, UINT32_MAX, UINT32_MAX };
     for (unsigned id = 91; id <= 94; id++) {
         n = status_build(s, sizeof(s), id, &w);
         check_sentence(s, n, id);
