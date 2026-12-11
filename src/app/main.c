@@ -101,6 +101,7 @@ void app_settings_changed(void)
     gnss_set_display(app.settings.utc_offset_h, app.settings.date_format);
     gnss_set_qerr_mode(app.settings.qerr_mode);
     gnss_set_pps_only(app.settings.ref_mode == REF_PPS);
+    gnss_set_listen_only(app.settings.gnss_tx == GNSS_TX_OFF);
     request_save();
 }
 
@@ -383,6 +384,7 @@ int main(void)
     gnss_set_display(app.settings.utc_offset_h, app.settings.date_format);
     gnss_set_qerr_mode(app.settings.qerr_mode);
     gnss_set_pps_only(app.settings.ref_mode == REF_PPS);
+    gnss_set_listen_only(app.settings.gnss_tx == GNSS_TX_OFF);
     ts_tracker_reset(&tracker);
     ui_init();
 

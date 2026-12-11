@@ -36,6 +36,7 @@ static uint32_t        last_reconfigure_ms;
 static qerr_t   qerr;
 static uint8_t  qerr_mode;
 static bool     pps_only;
+static bool     listen_only;
 static uint32_t first_sentence_ms;
 static uint8_t  probe_tries;
 static uint32_t last_probe_ms;
@@ -67,6 +68,8 @@ void gnss_init(uint32_t baud)
 void gnss_set_qerr_mode(uint8_t mode) { qerr_mode = mode; }
 
 void gnss_set_pps_only(bool on) { pps_only = on; }
+
+void gnss_set_listen_only(bool on) { listen_only = on; }
 
 qerr_t* gnss_qerr(void) { return &qerr; }
 
@@ -256,7 +259,7 @@ static void send_to_receiver(const uint8_t* frame, size_t len)
 // while triggers new attempts.
 static void configure_ublox(uint32_t now)
 {
-    if (pps_only || qerr_mode != QERR_MODE_AUTO || first_sentence_ms == 0 || now - first_sentence_ms < PROBE_START_MS ||
+    if (pps_only || listen_only || qerr_mode != QERR_MODE_AUTO || first_sentence_ms == 0 || now - first_sentence_ms < PROBE_START_MS ||
         now - last_host_rx_ms < HOST_QUIET_MS) {
         return;
     }
@@ -346,7 +349,7 @@ void gnss_set_baud(uint32_t baud)
         { 9600, "$PCAS01,1*1D\r\n" },  { 19200, "$PCAS01,2*1E\r\n" },  { 38400, "$PCAS01,3*1F\r\n" },
         { 57600, "$PCAS01,4*18\r\n" }, { 115200, "$PCAS01,5*19\r\n" },
     };
-    if (st.model == GNSS_MODEL_ATGM336H) {
+    if (!listen_only && st.model == GNSS_MODEL_ATGM336H) {
         for (unsigned i = 0; i < sizeof(atgm) / sizeof(atgm[0]); i++) {
             if (atgm[i].baud == baud) {
                 uart_write(UART_GPS, (const uint8_t*)atgm[i].cmd, strlen(atgm[i].cmd));

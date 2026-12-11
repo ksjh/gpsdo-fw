@@ -46,6 +46,7 @@ typedef enum {
     I_STATUS,
     I_QERR,
     I_REF,
+    I_GTX,
     I_RECAL,
     I_BACK,
 } item_t;
@@ -53,11 +54,11 @@ typedef enum {
 static const char* const item_names[] = {
     [I_UTC] = "UTC ofs", [I_DATE] = "Date",    [I_CONTRAST] = "Contrst", [I_ADVANCED] = "Advanced",
     [I_EXIT] = "Exit",   [I_PPS_OFS] = "PPS ofs", [I_TAU] = "Tau max", [I_BAUD] = "GPS bd",
-    [I_STATUS] = "Status", [I_QERR] = "qErr", [I_REF] = "Ref", [I_RECAL] = "Recal", [I_BACK] = "Back",
+    [I_STATUS] = "Status", [I_QERR] = "qErr", [I_REF] = "Ref", [I_GTX] = "GPS TX", [I_RECAL] = "Recal", [I_BACK] = "Back",
 };
 
 static const item_t level_main[]     = { I_UTC, I_DATE, I_CONTRAST, I_ADVANCED, I_EXIT };
-static const item_t level_advanced[] = { I_PPS_OFS, I_TAU, I_BAUD, I_STATUS, I_QERR, I_REF, I_RECAL, I_BACK };
+static const item_t level_advanced[] = { I_PPS_OFS, I_TAU, I_BAUD, I_STATUS, I_QERR, I_REF, I_GTX, I_RECAL, I_BACK };
 
 static const char* const date_names[5] = { "dd/mm/yy", "mm/dd/yy", "yy/mm/dd", "dd.mm.yy", "yy-mm-dd" };
 static const uint16_t    tau_values[]  = { 60, 120, 300, 600, 1200, 2400, 3600 };
@@ -326,6 +327,9 @@ static void edit_value(int d)
         case I_REF:
             edit.ref_mode = edit.ref_mode == REF_GNSS ? REF_PPS : REF_GNSS;
             break;
+        case I_GTX:
+            edit.gnss_tx = edit.gnss_tx == GNSS_TX_AUTO ? GNSS_TX_OFF : GNSS_TX_AUTO;
+            break;
         case I_RECAL:
             recal_yes = !recal_yes;
             break;
@@ -349,6 +353,7 @@ static void draw_menu(void)
         case I_STATUS:   snprintf(r1, sizeof(r1), "%s", s->status_output ? "On" : "Off"); break;
         case I_QERR:     snprintf(r1, sizeof(r1), "%s", s->qerr_mode == QERR_MODE_AUTO ? "Auto" : "Off"); break;
         case I_REF:      snprintf(r1, sizeof(r1), "%s", s->ref_mode == REF_PPS ? "PPS" : "GNSS"); break;
+        case I_GTX:      snprintf(r1, sizeof(r1), "%s", s->gnss_tx == GNSS_TX_OFF ? "Listen" : "Auto"); break;
         case I_RECAL:    snprintf(r1, sizeof(r1), "%s", editing ? (recal_yes ? "Yes?" : "No") : ""); break;
         case I_ADVANCED: snprintf(r1, sizeof(r1), ">"); break;
         default:         break;

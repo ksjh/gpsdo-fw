@@ -18,6 +18,7 @@ void settings_defaults(settings_t* s)
     s->status_output = 1;
     s->qerr_mode     = QERR_MODE_AUTO;
     s->ref_mode      = REF_GNSS;
+    s->gnss_tx       = GNSS_TX_AUTO;
 }
 
 bool settings_sanitize(settings_t* s)
@@ -41,6 +42,7 @@ bool settings_sanitize(settings_t* s)
     FIX(s->status_output <= 1, status_output);
     FIX(s->qerr_mode <= QERR_MODE_OFF, qerr_mode);
     FIX(s->ref_mode <= REF_PPS, ref_mode);
+    FIX(s->gnss_tx <= GNSS_TX_OFF, gnss_tx);
     if (s->cal_valid && s->k_e15 == 0) {
         s->cal_valid = 0;
         changed      = true;

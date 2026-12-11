@@ -18,10 +18,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define SETTINGS_VERSION 3
+#define SETTINGS_VERSION 4
 
 enum { QERR_MODE_AUTO = 0, QERR_MODE_OFF = 1 };
 enum { REF_GNSS = 0, REF_PPS = 1 };
+enum { GNSS_TX_AUTO = 0, GNSS_TX_OFF = 1 };
 
 typedef struct {
     // Calibration result
@@ -39,6 +40,7 @@ typedef struct {
     uint8_t  status_output;  // ZQTXT status sentences on the host port (0/1)
     uint8_t  qerr_mode;      // u-blox TIM-TP qErr: 0 auto (configure, detect sign), 1 off
     uint8_t  ref_mode;       // reference: REF_GNSS (PPS valid with a fix) or REF_PPS (PPS only)
+    uint8_t  gnss_tx;        // own commands to the receiver: GNSS_TX_AUTO, or GNSS_TX_OFF (listen only)
 } settings_t;
 
 #define SETTINGS_HEADER_SIZE 16u // magic, sequence, version, length

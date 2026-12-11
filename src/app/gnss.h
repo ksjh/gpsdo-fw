@@ -62,6 +62,13 @@ void    gnss_set_qerr_mode(uint8_t mode);
 // Pure PPSDO operation (no receiver on the GPS port): no u-blox probing and
 // no periodic UART restarts for lack of sentences.
 void gnss_set_pps_only(bool pps_only);
+
+// Listen only: the firmware sends nothing to the receiver on its own (no
+// probing, no TIM-TP enabling, no baud commands), for receivers whose RX
+// line is not connected, e.g. behind a serial splitter. TIM-TP messages
+// are still used if the receiver sends them (configured elsewhere). Host
+// passthrough to the receiver is unaffected.
+void gnss_set_listen_only(bool listen_only);
 qerr_t* gnss_qerr(void);
 
 #endif

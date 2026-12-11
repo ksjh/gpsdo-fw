@@ -50,7 +50,7 @@ PPS (all since start-up).
 Click opens the menu. Main level: UTC offset, date format, contrast,
 "Advanced", exit. Advanced: PPS output offset (ns, for cable and input
 delays), final loop time constant, GPS baud rate, status output on/off,
-qErr correction (Auto/Off), reference (GNSS/PPS), recalibration, back. Click edits/applies (and saves), a long press anywhere
+qErr correction (Auto/Off), reference (GNSS/PPS), own commands to the receiver ("GPS TX": Auto/Listen), recalibration, back. Click edits/applies (and saves), a long press anywhere
 returns to the time screen.
 
 ## Status output on the host port
@@ -123,6 +123,31 @@ SMA (the node that leads to PA8, 3.3 V logic) and set Advanced > Ref to
   responsibility in this mode.
 - The setting is stored with the others (settings record version 3; an
   older record is replaced by defaults, which means a new calibration).
+
+## Listen-only receiver connection ("GPS TX: Listen")
+
+Only the receiver's TX line is needed; its RX line may stay unconnected,
+e.g. when one receiver feeds several devices through a serial splitter.
+
+- Nothing in the disciplining depends on answers from the receiver: fix
+  state, time and date come from its NMEA output, TIM-TP (qErr) is used
+  whenever the receiver sends it, and the qErr sign is determined from
+  the data.
+- In "Auto" (default) the firmware sends a few commands of its own: up to
+  three MON-VER polls after start, up to three TIM-TP enable attempts on a
+  u-blox receiver (repeated after a receiver reset), and the ATGM336H baud
+  commands when the baud rate is changed in the menu. With RX unconnected
+  these go nowhere and the firmware falls silent after the attempts, so
+  "Auto" also works listen-only.
+- "Listen" suppresses all of them, for setups where another device is the
+  only one allowed to talk to the receiver. The baud rate setting then
+  only changes the GPSDO's own ports; the receiver must already use it.
+- To get the qErr correction listen-only, configure the receiver once (e.g.
+  with u-center from the configuring device on the splitter, or through
+  the GPSDO's host passthrough) to output TIM-TP on that port, and save
+  the configuration in the receiver's non-volatile memory.
+- Host passthrough to the receiver (host port → receiver) is not affected
+  by this setting.
 
 ## u-blox timing receivers (qErr)
 
