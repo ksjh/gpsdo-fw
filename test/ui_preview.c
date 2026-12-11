@@ -1,0 +1,111 @@
+// UI preview: drives the real src/app/ui.c with stubbed hardware and prints
+// the 8x2 LCD for start-up, GNSS and PPS-only scenarios. Not a test; run
+// build-test/ui_preview to see the screens after changing the UI.
+#include "app/app.h"
+#include "app/gnss.h"
+#include "app/ui.h"
+#include "hw/input.h"
+#include "hw/lcd.h"
+#include "hw/system.h"
+#include "hw/timebase.h"
+#include <stdio.h>
+#include <string.h>
+
+static char         lcd[2][9];
+static int          rot;
+static input_button_t btn;
+static uint32_t     now_ms = 1000, edges;
+static gnss_status_t gs;
+static bool         fix;
+static qerr_t       qe;
+app_t               app;
+
+void lcd_clear(void) { memset(lcd, ' ', sizeof lcd); lcd[0][8] = lcd[1][8] = 0; }
+void lcd_print(uint8_t col, uint8_t row, const char* t, uint8_t w)
+{
+    for (uint8_t i = 0; i < w && col + i < 8; i++) lcd[row][col + i] = *t ? *t++ : ' ';
+}
+int            input_rotation(void) { int r = rot; rot = 0; return r; }
+input_button_t input_button(void) { input_button_t b = btn; btn = INPUT_NONE; return b; }
+uint32_t       system_ms(void) { return now_ms; }
+uint32_t       timebase_edge_count(void) { return edges; }
+void           timebase_set_contrast(uint8_t c) { (void)c; }
+const gnss_status_t* gnss_status(void) { return &gs; }
+bool           gnss_has_fix(uint32_t a) { (void)a; return fix; }
+qerr_t*        gnss_qerr(void) { return &qe; }
+void           gnss_set_baud(uint32_t b) { (void)b; }
+uint32_t       app_locked_s(void) { return app.locked ? app.uptime_s - app.locked_since_s : 0; }
+uint32_t       app_holdover_s(void) { return app.holdover ? app.uptime_s - app.holdover_since_s : 0; }
+void           app_settings_changed(void) {}
+void           app_recalibrate(void) {}
+
+static void show(const char* label)
+{
+    edges++; now_ms += 1000;
+    if (gs.tim_tp) gs.last_tim_tp_ms = now_ms;
+    ui_update();
+    printf("%-34s|%s|  |%s|\n", label, lcd[0], lcd[1]);
+}
+static void screens(const char* prefix, int n)
+{
+    char l[64];
+    for (int i = 0; i < n; i++) {
+        snprintf(l, sizeof l, "%s screen %d", prefix, i);
+        show(l);
+        rot = 1;
+    }
+    btn = INPUT_LONG; show("(long press: back to time)");
+}
+
+int main(void)
+{
+    lcd_clear();
+    settings_defaults(&app.settings);
+    app.uid = 0x3A7F21C4; app.uptime_s = 5;
+    pll_config_t cfg; pll_default_config(&cfg);
+
+    puts("=== start-up without 10 MHz");
+    app.mode = MODE_NO_CLOCK; show("no OCXO clock");
+
+    puts("\n=== GNSS: initialisation");
+    ui_init();
+    app.mode = MODE_WAIT_GPS; fix = false; app.pps_present = false; show("wait, no fix, no PPS");
+    app.pps_present = true; show("wait, PPS but no fix yet");
+    strcpy(gs.time, "10:42:07"); fix = true; gs.fix_quality = 1; gs.sats = 9; show("wait, fix + PPS (10 s)");
+    strcpy(gs.date, "11/12/26");
+    app.mode = MODE_CALIBRATING; app.cal.state = 0; app.cal.elapsed_s = 40; show("calibration coarse");
+    app.cal.state = 2; app.cal.elapsed_s = 600; show("calibration warm-up");
+    app.cal.state = 3; app.cal.elapsed_s = 1500; show("calibration fine");
+
+    puts("\n=== GNSS: running");
+    app.settings.cal_valid = 1; app.settings.k_e15 = 1520; app.settings.cal_settle_s = 20;
+    app.mode = MODE_RUNNING; pll_start(&app.pll, &cfg, 1520, 50012); app.pwm = 50012;
+    app.pll.state = PLL_ACQUIRE; app.phase_ps = 3400000; show("acquiring, +3.4 us");
+    app.pll.state = PLL_TRACK; app.pll.tau = 120; app.phase_ps = -85000; show("tracking, -85 ns");
+    app.pll.state = PLL_LOCKED; app.pll.tau = 300; app.phase_ps = 3000; app.pll.integ_e6 = -1234000000LL;
+    app.locked = true; app.locked_since_s = 0; app.uptime_s = 7380;
+    gs.hdop_valid = true; gs.hdop_centi = 92; gs.position_valid = true; gs.lat_e7 = 495973000; gs.lon_e7 = 110043000;
+    strcpy(gs.locator, "JN59NO"); gs.altitude_valid = true; gs.altitude_dm = 3121;
+    gs.tim_tp = 100; gs.last_tim_tp_ms = now_ms; gs.ubx_timing = true; qe.last_q_ps = -10521; qe.sign = -1;
+    app.pll.outliers_total = 3; gs.errors = 7; app.missing_pps = 2;
+    screens("locked", 15);
+    app.pll.state = PLL_HOLDOVER; app.locked = false; app.holdover = true; app.holdover_since_s = 7200; app.lock_losses = 1;
+    show("holdover (no PPS)");
+
+    puts("\n=== PPS only (Ref = PPS): initialisation and running");
+    memset(&gs, 0, sizeof gs); memset(&qe, 0, sizeof qe); fix = false;
+    app.settings.ref_mode = REF_PPS; app.settings.cal_valid = 0; app.holdover = false; app.locked = false;
+    app.mode = MODE_WAIT_GPS; app.pps_present = false; show("wait, no PPS");
+    app.pps_present = true; show("wait, PPS present (10 s)");
+    app.mode = MODE_CALIBRATING; app.cal.state = 3; app.cal.elapsed_s = 1500; show("calibration fine");
+    app.settings.cal_valid = 1; app.mode = MODE_RUNNING; app.pll.state = PLL_LOCKED; app.phase_ps = 2000;
+    app.locked = true; app.locked_since_s = 0; app.uptime_s = 7380;
+    screens("locked, PPS only", 15);
+
+    puts("\n=== menu (Advanced)");
+    btn = INPUT_CLICK; show("click: main menu");
+    rot = 3; show("turn to Advanced");
+    btn = INPUT_CLICK; show("click: Advanced");
+    for (int i = 1; i < 9; i++) { rot = 1; show("turn"); }
+    return 0;
+}

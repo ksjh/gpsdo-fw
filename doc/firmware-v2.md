@@ -25,23 +25,27 @@ test/       host tests and the OCXO/GPS simulation model
 
 ## Operation
 
-1. Boot: 10 MHz present? Otherwise "NO 10MHz / OCXO?".
+1. Boot: 10 MHz present? Otherwise "NO 10MHz / OCXO?" (the MCU then stays
+   on its internal RC oscillator, which is enough for this message).
 2. Wait for GPS fix and PPS for 10 s ("NoFix", "No PPS", "GPS ok").
 3. Without a stored calibration: calibration (state "Cal" + stage C/W/F +
    minutes; typically 7–15 min, longer while the OCXO warms up).
    Errors are shown on the calibration screen as `E<n>`
    (1 no PPS, 2 no response, 3 out of range, 4 no convergence,
    5 warm-up timeout, 6 noisy, 7 EFC not settling); it then retries.
-4. PLL: state A (acquire), T (tracking), L (locked), H (holdover) plus the
-   time error. The frequency lock output (PA1) is active in L.
+4. PLL: state A (acquire), T (tracking), L (locked) plus the time error;
+   H (holdover) plus its duration, since the last time error is stale. The frequency lock output (PA1) is active in L.
 
 ### Display and controls
 
 Turn to switch status screens: time, date (both with state), lock history
-(time locked or in holdover, number of lock losses), frequency and PWM,
-time error and loop time constant, u-blox qErr, satellites and HDOP, diagnostics,
+(time locked or in holdover, number of lock losses), frequency offset
+(`f ppb`, always signed, e.g. `+1.234`), EFC PWM, time error and loop
+time constant, u-blox qErr, satellites and HDOP, diagnostics,
 latitude, longitude, locator, altitude, calibration, version and uptime,
-unit ID.
+unit ID. With the PPS-only reference, the time screen shows "PPS only"
+instead of the time, and the date, qErr, satellite and position screens
+are skipped.
 
 Diagnostics screen: `O` PPS samples rejected as outliers, `R` timebase
 resynchronisations, `E` NMEA framing/checksum errors, `M` seconds without

@@ -2,18 +2,24 @@
  * User interface on the 8x2 LCD with rotary encoder.
  *
  * Status screens (turn to switch):
- *   time + state, date + state, lock history, frequency + PWM,
- *   time error + loop time constant, satellites + HDOP, diagnostics,
- *   latitude, longitude, locator, altitude, calibration, version + uptime,
- *   unit ID.
- * State field: L(ocked), T(racking), A(cquiring), H(oldover) with the time
- * error; "Cal" + stage (C/W/F) + minutes during calibration; "NoFix",
- * "No PPS", "GPS ok" while waiting for the receiver.
+ *   time + state, date + state, lock history, frequency offset (f, ppb,
+ *   always signed), EFC PWM, time error + loop time constant, u-blox qErr,
+ *   satellites + HDOP, diagnostics, latitude, longitude, locator,
+ *   altitude, calibration, version + uptime, unit ID.
+ *   With the PPS-only reference the time screen shows "PPS only" and the
+ *   screens that need receiver data (date, qErr, satellites, position) are
+ *   skipped.
+ * State field: L(ocked), T(racking), A(cquiring) with the time error;
+ *   H(oldover) with its duration; "Cal" + stage (C/W/F) + minutes during
+ *   calibration; "NoFix", "No PPS", "GPS ok" (or "PPS ok") while waiting.
+ * Without the OCXO's 10 MHz the MCU stays on its internal RC oscillator
+ *   and shows "NO 10MHz / OCXO?".
  *
  * Click opens the menu: turn to select, click to edit, turn to change,
  * click to apply and save. Main level: UTC offset, date format, contrast,
  * "Advanced", exit. Advanced: PPS offset, final loop time constant, GPS baud
- * rate, status output on/off, recalibration, back.
+ * rate, status output on/off, qErr correction, reference (GNSS/PPS), own
+ * commands to the receiver (GPS TX: Auto/Listen), recalibration, back.
  * A long press anywhere returns to the time screen (an edit is discarded).
  */
 #ifndef UI_H

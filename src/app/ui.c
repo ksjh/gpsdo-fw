@@ -20,6 +20,7 @@ enum {
     SCR_DATE,
     SCR_LOCK,
     SCR_FREQ,
+    SCR_PWM,
     SCR_PHASE,
     SCR_QERR,
     SCR_GPS,
@@ -77,6 +78,38 @@ static uint32_t   last_edge;
 
 static int wrap(int v, int n) { return ((v % n) + n) % n; }
 
+// Screens that need receiver data are skipped with the PPS-only reference
+static bool screen_visible(int scr)
+{
+    if (app.settings.ref_mode != REF_PPS) {
+        return true;
+    }
+    switch (scr) {
+        case SCR_DATE:
+        case SCR_QERR:
+        case SCR_GPS:
+        case SCR_LAT:
+        case SCR_LON:
+        case SCR_LOCATOR:
+        case SCR_ALT:
+            return false;
+        default:
+            return true;
+    }
+}
+
+// Next visible screen in direction d (one step per detent)
+static int step_screen(int scr, int d)
+{
+    const int dir = d > 0 ? 1 : -1;
+    for (int n = d > 0 ? d : -d; n > 0; n--) {
+        do {
+            scr = wrap(scr + dir, SCR_COUNT);
+        } while (!screen_visible(scr));
+    }
+    return scr;
+}
+
 static item_t current_item(void) { return level == 0 ? level_main[menu_pos] : level_advanced[menu_pos]; }
 
 static int level_size(void) { return level == 0 ? COUNT(level_main) : COUNT(level_advanced); }
@@ -104,6 +137,27 @@ static void fmt_phase(char* buf, size_t size, int64_t ps)
     } else {
         snprintf(buf, size, "%c%ldm", sign, (long)((a + 500000000LL) / 1000000000LL));
     }
+}
+
+// Frequency offset in ppb, always signed (it is a deviation), with as many
+// decimals as fit in 8 characters: "+1.234", "-12.34", "+1234.5", "-123456"
+static void fmt_ppb(char* buf, size_t size, int32_t ppt)
+{
+    const uint32_t a = ppt < 0 ? 0u - (uint32_t)ppt : (uint32_t)ppt;
+    unsigned       decimals;
+    uint32_t       div;
+    if (a <= 9999u) {
+        decimals = 3, div = 1u;    // up to 9.999
+    } else if (a <= 99994u) {
+        decimals = 2, div = 10u;   // up to 99.99
+    } else if (a <= 9999949u) {
+        decimals = 1, div = 100u;  // up to 9999.9
+    } else {
+        decimals = 0, div = 1000u; // up to 2147484 (int32 range)
+    }
+    char t[16];
+    fmt_fixed(t, sizeof(t), (int32_t)((a + div / 2u) / div), decimals);
+    snprintf(buf, size, "%c%s", ppt < 0 ? '-' : '+', t);
 }
 
 // Duration in at most 6 characters: "59m59s", "99h59m", "999d23h"
@@ -135,8 +189,14 @@ static void state_text(char* buf, size_t size)
             break;
         }
         case MODE_RUNNING:
-            fmt_phase(ph, sizeof(ph), app.phase_ps);
-            snprintf(buf, size, "%c%7s", "ATLH"[pll_state(&app.pll)], ph);
+            if (pll_state(&app.pll) == PLL_HOLDOVER) {
+                // The last time error is stale here: show how long instead
+                fmt_duration(ph, sizeof(ph), app_holdover_s());
+                snprintf(buf, size, "H%7s", ph);
+            } else {
+                fmt_phase(ph, sizeof(ph), app.phase_ps);
+                snprintf(buf, size, "%c%7s", "ATLH"[pll_state(&app.pll)], ph);
+            }
             break;
         default:
             snprintf(buf, size, "OCXO?");
@@ -153,7 +213,11 @@ static void draw_status(void)
 
     switch (screen) {
         case SCR_TIME:
-            snprintf(r0, sizeof(r0), "%s", g->time[0] ? g->time : "--:--:--");
+            if (app.settings.ref_mode == REF_PPS) {
+                snprintf(r0, sizeof(r0), "PPS only"); // no time of day without a receiver
+            } else {
+                snprintf(r0, sizeof(r0), "%s", g->time[0] ? g->time : "--:--:--");
+            }
             state_text(r1, sizeof(r1));
             break;
         case SCR_DATE:
@@ -173,14 +237,17 @@ static void draw_status(void)
             snprintf(r1, sizeof(r1), "Lost%4lu", (unsigned long)app.lock_losses);
             break;
         case SCR_FREQ:
-            // Integrator frequency: the OCXO's free-running offset at pwm0, in ppb
+            // Integrator frequency: the OCXO's free-running offset at pwm0
+            snprintf(r0, sizeof(r0), "f ppb");
             if (app.mode == MODE_RUNNING) {
-                fmt_fixed(t, sizeof(t), pll_frequency_ppt(&app.pll), 3);
+                fmt_ppb(r1, sizeof(r1), pll_frequency_ppt(&app.pll));
             } else {
-                snprintf(t, sizeof(t), "-");
+                snprintf(r1, sizeof(r1), "-");
             }
-            snprintf(r0, sizeof(r0), "F%s", t);
-            snprintf(r1, sizeof(r1), "P%u", app.pwm);
+            break;
+        case SCR_PWM:
+            snprintf(r0, sizeof(r0), "EFC PWM");
+            snprintf(r1, sizeof(r1), "%u", app.pwm);
             break;
         case SCR_PHASE:
             fmt_phase(t, sizeof(t), app.phase_ps);
@@ -411,7 +478,7 @@ static void handle_input(void)
         return;
     }
     if (level < 0) {
-        if (d) screen = wrap(screen + d, SCR_COUNT);
+        if (d) screen = step_screen(screen, d);
         if (b == INPUT_CLICK) {
             level = 0;
             menu_pos = 0;
