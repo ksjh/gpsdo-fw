@@ -111,6 +111,14 @@ const gnss_status_t* gnss_status(void) { return &st; }
 
 int gnss_sats_in_view(void) { return sats_view_total(&sats_view, system_ms()); }
 
+void gnss_sats_system(int sys, int* used, int* view)
+{
+    *used = sats_view_system_used(&sats_view, sys, system_ms());
+    *view = sats_view_system_total(&sats_view, sys, system_ms());
+}
+
+int gnss_signals(sats_signal_t* out, int max) { return sats_view_signals(&sats_view, system_ms(), out, max); }
+
 int gnss_sats_used(void)
 {
     const int n = sats_view_used(&sats_view, system_ms());

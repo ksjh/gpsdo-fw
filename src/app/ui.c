@@ -24,6 +24,8 @@ enum {
     SCR_PHASE,
     SCR_QERR,
     SCR_GPS,
+    SCR_SYS,
+    SCR_SIG,
     SCR_DIAG,
     SCR_LAT,
     SCR_LON,
@@ -68,6 +70,7 @@ static const uint32_t    baud_values[] = { 9600, 19200, 38400, 57600, 115200 };
 #define COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 static int        screen;
+static int        page;    // page within SCR_SYS / SCR_SIG
 static int        level;   // -1: status screens, 0: main menu, 1: advanced
 static int        menu_pos; // position within the menu level
 static bool       editing;
@@ -88,6 +91,8 @@ static bool screen_visible(int scr)
         case SCR_DATE:
         case SCR_QERR:
         case SCR_GPS:
+        case SCR_SYS:
+        case SCR_SIG:
         case SCR_LAT:
         case SCR_LON:
         case SCR_LOCATOR:
@@ -98,16 +103,85 @@ static bool screen_visible(int scr)
     }
 }
 
-// Next visible screen in direction d (one step per detent)
-static int step_screen(int scr, int d)
+// Lines of the per-constellation and per-signal screens, two per page
+#define SIG_MAX 24
+
+typedef struct {
+    int  n;
+    char line[SIG_MAX][LCD_COLS + 1];
+} lines_t;
+
+// "G 9/12": constellation letter, satellites used / in view
+static void system_lines(lines_t* l)
 {
-    const int dir = d > 0 ? 1 : -1;
-    for (int n = d > 0 ? d : -d; n > 0; n--) {
-        do {
-            scr = wrap(scr + dir, SCR_COUNT);
-        } while (!screen_visible(scr));
+    l->n = 0;
+    for (int sys = SATS_GPS; sys < SATS_UNKNOWN; sys++) {
+        int used, view;
+        gnss_sats_system(sys, &used, &view);
+        if (view <= 0 && used <= 0) {
+            continue; // constellation not reported
+        }
+        if (used < 0) used = 0;
+        if (view < 0) view = 0;
+        char t[24];
+        const unsigned u = used > 999 ? 999u : (unsigned)used, w = view > 999 ? 999u : (unsigned)view;
+        snprintf(t, sizeof(t), "%c %u/%u", sats_system_letter(sys), u % 1000u, w % 1000u);
+        snprintf(l->line[l->n++], LCD_COLS + 1, "%.8s", t);
     }
-    return scr;
+}
+
+// "G L1  12": constellation, signal, satellites tracked on it (with C/N0)
+static void signal_lines(lines_t* l)
+{
+    sats_signal_t sig[SIG_MAX];
+    const int     n = gnss_signals(sig, SIG_MAX);
+    l->n            = 0;
+    for (int i = 0; i < n; i++) {
+        char t[24];
+        snprintf(t, sizeof(t), "%c %-4s%2u", sats_system_letter(sig[i].sys), sats_signal_name(sig[i].sys, sig[i].signal),
+                 sig[i].tracked > 99 ? 99u : sig[i].tracked);
+        snprintf(l->line[l->n++], LCD_COLS + 1, "%.8s", t);
+    }
+}
+
+static int pages_of(int scr)
+{
+    if (scr != SCR_SYS && scr != SCR_SIG) {
+        return 1;
+    }
+    static lines_t l;
+    if (scr == SCR_SYS) {
+        system_lines(&l);
+    } else {
+        signal_lines(&l);
+    }
+    return l.n > 2 ? (l.n + 1) / 2 : 1;
+}
+
+// One step per detent through the visible screens and their pages
+static void step_screen(int d)
+{
+    for (int n = d > 0 ? d : -d; n > 0; n--) {
+        if (d > 0) {
+            if (page + 1 < pages_of(screen)) {
+                page++;
+                continue;
+            }
+            do {
+                screen = wrap(screen + 1, SCR_COUNT);
+            } while (!screen_visible(screen));
+            page = 0;
+        } else {
+            if (page > 0) {
+                page--;
+                continue;
+            }
+            do {
+                screen = wrap(screen - 1, SCR_COUNT);
+            } while (!screen_visible(screen));
+            page = pages_of(screen) - 1;
+        }
+    }
 }
 
 static item_t current_item(void) { return level == 0 ? level_main[menu_pos] : level_advanced[menu_pos]; }
@@ -117,6 +191,7 @@ static int level_size(void) { return level == 0 ? COUNT(level_main) : COUNT(leve
 void ui_init(void)
 {
     screen  = SCR_TIME;
+    page    = 0;
     level   = -1;
     editing = false;
     lcd_clear();
@@ -306,6 +381,27 @@ static void draw_status(void)
             }
             break;
         }
+        case SCR_SYS:
+        case SCR_SIG: {
+            static lines_t l;
+            if (screen == SCR_SYS) {
+                system_lines(&l);
+            } else {
+                signal_lines(&l);
+            }
+            const int pages = l.n > 2 ? (l.n + 1) / 2 : 1;
+            if (page >= pages) {
+                page = pages - 1; // fewer lines than when the page was chosen
+            }
+            if (l.n == 0) {
+                snprintf(r0, sizeof(r0), "%s", screen == SCR_SYS ? "Systems" : "Signals");
+                snprintf(r1, sizeof(r1), "-");
+            } else {
+                snprintf(r0, sizeof(r0), "%s", l.line[2 * page]);
+                snprintf(r1, sizeof(r1), "%s", 2 * page + 1 < l.n ? l.line[2 * page + 1] : "");
+            }
+            break;
+        }
         case SCR_DIAG:
             // O PPS outliers, R timebase resyncs, E NMEA errors, M missing PPS seconds
             snprintf(r0, sizeof(r0), "O%lu R%lu", (unsigned long)app.pll.outliers_total, (unsigned long)app.timebase_resyncs);
@@ -478,6 +574,7 @@ static void leave_to_main_screen(void)
     editing = false;
     level   = -1;
     screen  = SCR_TIME;
+    page    = 0;
 }
 
 static void handle_input(void)
@@ -494,7 +591,7 @@ static void handle_input(void)
         return;
     }
     if (level < 0) {
-        if (d) screen = step_screen(screen, d);
+        if (d) step_screen(d);
         if (b == INPUT_CLICK) {
             level = 0;
             menu_pos = 0;

@@ -35,6 +35,27 @@ bool           gnss_has_fix(uint32_t a) { (void)a; return fix; }
 static int     view = -1;
 int            gnss_sats_in_view(void) { return view; }
 int            gnss_sats_used(void) { return gs.sats; }
+// Multi-constellation example: used / in view per system, tracked per signal
+static bool    multi;
+void gnss_sats_system(int sys, int* used, int* view)
+{
+    static const int u[] = { 9, 5, 7, 12, 1, 0 }, w[] = { 12, 8, 9, 18, 2, 0 };
+    *used = multi && sys < 6 ? u[sys] : -1;
+    *view = multi && sys < 6 ? w[sys] : -1;
+}
+int gnss_signals(sats_signal_t* out, int max)
+{
+    static const sats_signal_t sig[] = {
+        { SATS_GPS, '1', 12, 11, 0, true, 0 },     { SATS_GPS, '6', 9, 8, 0, true, 0 },
+        { SATS_GPS, '8', 7, 6, 0, true, 0 },       { SATS_GLONASS, '1', 8, 8, 0, true, 0 },
+        { SATS_GLONASS, '3', 6, 5, 0, true, 0 },   { SATS_GALILEO, '1', 9, 8, 0, true, 0 },
+        { SATS_GALILEO, '7', 9, 9, 0, true, 0 },   { SATS_BEIDOU, '1', 18, 16, 0, true, 0 },
+        { SATS_BEIDOU, '5', 10, 9, 0, true, 0 },
+    };
+    int n = 0;
+    for (int i = 0; multi && i < (int)(sizeof(sig) / sizeof(sig[0])) && n < max; i++) out[n++] = sig[i];
+    return n;
+}
 qerr_t*        gnss_qerr(void) { return &qe; }
 void           gnss_set_baud(uint32_t b) { (void)b; }
 uint32_t       app_locked_s(void) { return app.locked ? app.uptime_s - app.locked_since_s : 0; }
@@ -74,7 +95,7 @@ int main(void)
     ui_init();
     app.mode = MODE_WAIT_GPS; fix = false; app.pps_present = false; show("wait, no fix, no PPS");
     app.pps_present = true; show("wait, PPS but no fix yet");
-    strcpy(gs.time, "10:42:07"); fix = true; gs.fix_quality = 1; gs.sats = 9; view = 23; show("wait, fix + PPS (10 s)");
+    strcpy(gs.time, "10:42:07"); fix = true; gs.fix_quality = 1; gs.sats = 34; view = 49; multi = true; show("wait, fix + PPS (10 s)");
     strcpy(gs.date, "11/12/26");
     app.mode = MODE_CALIBRATING; app.cal.state = 0; app.cal.elapsed_s = 40; show("calibration coarse");
     app.cal.state = 2; app.cal.elapsed_s = 600; show("calibration warm-up");
@@ -91,19 +112,19 @@ int main(void)
     strcpy(gs.locator, "JN59NO"); gs.altitude_valid = true; gs.altitude_dm = 3121;
     gs.tim_tp = 100; gs.last_tim_tp_ms = now_ms; gs.ubx_timing = true; qe.last_q_ps = -10521; qe.sign = -1;
     app.pll.outliers_total = 3; gs.errors = 7; app.missing_pps = 2;
-    screens("locked", 15);
+    screens("locked", 24);
     app.pll.state = PLL_HOLDOVER; app.locked = false; app.holdover = true; app.holdover_since_s = 7200; app.lock_losses = 1;
     show("holdover (no PPS)");
 
     puts("\n=== PPS only (Ref = PPS): initialisation and running");
-    memset(&gs, 0, sizeof gs); memset(&qe, 0, sizeof qe); fix = false; view = -1;
+    memset(&gs, 0, sizeof gs); memset(&qe, 0, sizeof qe); fix = false; view = -1; multi = false;
     app.settings.ref_mode = REF_PPS; app.settings.cal_valid = 0; app.holdover = false; app.locked = false;
     app.mode = MODE_WAIT_GPS; app.pps_present = false; show("wait, no PPS");
     app.pps_present = true; show("wait, PPS present (10 s)");
     app.mode = MODE_CALIBRATING; app.cal.state = 3; app.cal.elapsed_s = 1500; show("calibration fine");
     app.settings.cal_valid = 1; app.mode = MODE_RUNNING; app.pll.state = PLL_LOCKED; app.phase_ps = 2000;
     app.locked = true; app.locked_since_s = 0; app.uptime_s = 7380;
-    screens("locked, PPS only", 15);
+    screens("locked, PPS only", 10);
 
     puts("\n=== menu (Advanced)");
     btn = INPUT_CLICK; show("click: main menu");

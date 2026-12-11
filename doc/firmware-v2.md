@@ -47,11 +47,23 @@ test/       host tests and the OCXO/GPS simulation model
 Turn to switch status screens: time, date (both with state), lock history
 (time locked or in holdover, number of lock losses), frequency offset
 (`f ppb`, always signed, e.g. `+1.234`), EFC PWM, time error and loop
-time constant, u-blox qErr, satellites (used/in view, e.g. `Sat 9/23`, or `S45/120` above 99; distinct satellites over all constellations and signals, used from GSA where available) with fix quality and HDOP, diagnostics,
+time constant, u-blox qErr, satellites (used/in view, e.g. `Sat 9/23`, or `S45/120` above 99; distinct satellites over all constellations and signals, used from GSA where available) with fix quality and HDOP, satellites per
+constellation and per signal (see below), diagnostics,
 latitude, longitude, locator, altitude, calibration, version and uptime,
 unit ID. With the PPS-only reference, the time screen shows "PPS only"
 instead of the time, and the date, qErr, satellite and position screens
 are skipped.
+
+Satellite screens, two lines per page, turning continues through the
+pages:
+
+- Per constellation, `G 9/12`: RINEX letter (G GPS, R GLONASS, E Galileo,
+  C BeiDou, J QZSS, I NavIC), satellites used (GSA) / in view (GSV,
+  distinct over all signals). Only reported constellations are listed.
+- Per signal, `G L1  11`: constellation, signal (NMEA 4.10+ signal ID,
+  e.g. L1, L2CL, L5Q, G1, G2, E5a, E1BC, B1I, B1C, B2a), satellites
+  tracked on it (with C/N0). Receivers without signal IDs (NMEA before
+  4.10) show one line per constellation with `-` as signal.
 
 Diagnostics screen: `O` PPS samples rejected as outliers, `R` timebase
 resynchronisations, `E` NMEA framing/checksum errors, `M` seconds without

@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "core/qerr.h"
+#include "core/sats_view.h"
 
 typedef enum { GNSS_MODEL_UNKNOWN, GNSS_MODEL_ATGM336H, GNSS_MODEL_NEO6M, GNSS_MODEL_NEOM9N, GNSS_MODEL_UBLOX } gnss_model_t;
 
@@ -47,6 +48,10 @@ bool                 gnss_has_fix(uint32_t max_age_ms);
 // GGA count.
 int                  gnss_sats_in_view(void);
 int                  gnss_sats_used(void);
+// Per constellation (SATS_GPS .. SATS_NAVIC): used / in view, -1 unknown
+void                 gnss_sats_system(int sys, int* used, int* view);
+// Signal sets currently reported (sorted); returns the count
+int                  gnss_signals(sats_signal_t* out, int max);
 void                 gnss_set_display(int8_t utc_offset_h, uint8_t date_format);
 // Tells a known receiver to switch, then changes the UART
 void                 gnss_set_baud(uint32_t baud);
