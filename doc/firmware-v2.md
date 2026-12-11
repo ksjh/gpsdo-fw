@@ -47,7 +47,7 @@ test/       host tests and the OCXO/GPS simulation model
 Turn to switch status screens: time, date (both with state), lock history
 (time locked or in holdover, number of lock losses), frequency offset
 (`f ppb`, always signed, e.g. `+1.234`), EFC PWM, time error and loop
-time constant, u-blox qErr, satellites (used/in view, e.g. `Sat 9/23`) with fix quality and HDOP, diagnostics,
+time constant, u-blox qErr, satellites (used/in view, e.g. `Sat 9/23`, or `S45/120` above 99; distinct satellites over all constellations and signals, used from GSA where available) with fix quality and HDOP, diagnostics,
 latitude, longitude, locator, altitude, calibration, version and uptime,
 unit ID. With the PPS-only reference, the time screen shows "PPS only"
 instead of the time, and the date, qErr, satellite and position screens

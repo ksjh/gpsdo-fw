@@ -269,7 +269,7 @@ static void send_status(void)
     r.freq_ppt    = app.mode == MODE_RUNNING ? pll_frequency_ppt(&app.pll) : 0;
     r.pwm         = app.pwm;
     r.tau_s       = app.mode == MODE_RUNNING ? pll_tau(&app.pll) : 0;
-    r.sats        = g->sats;
+    r.sats        = (uint8_t)(gnss_sats_used() > 255 ? 255 : gnss_sats_used());
     r.sats_view   = (int16_t)gnss_sats_in_view();
     r.fix_quality = g->fix_quality;
     r.ref         = app.settings.ref_mode == REF_PPS ? 'P' : 'G';

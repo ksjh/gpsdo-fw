@@ -34,6 +34,7 @@ const gnss_status_t* gnss_status(void) { return &gs; }
 bool           gnss_has_fix(uint32_t a) { (void)a; return fix; }
 static int     view = -1;
 int            gnss_sats_in_view(void) { return view; }
+int            gnss_sats_used(void) { return gs.sats; }
 qerr_t*        gnss_qerr(void) { return &qe; }
 void           gnss_set_baud(uint32_t b) { (void)b; }
 uint32_t       app_locked_s(void) { return app.locked ? app.uptime_s - app.locked_since_s : 0; }

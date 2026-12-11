@@ -111,6 +111,12 @@ const gnss_status_t* gnss_status(void) { return &st; }
 
 int gnss_sats_in_view(void) { return sats_view_total(&sats_view, system_ms()); }
 
+int gnss_sats_used(void)
+{
+    const int n = sats_view_used(&sats_view, system_ms());
+    return n >= 0 ? n : st.sats;
+}
+
 bool gnss_has_fix(uint32_t max_age_ms)
 {
     return st.last_fix_ms != 0 && system_ms() - st.last_fix_ms <= max_age_ms;

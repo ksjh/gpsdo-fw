@@ -283,11 +283,15 @@ static void draw_status(void)
         }
         case SCR_GPS: {
             // Satellites used (GGA) / in view (GSV), fix quality, HDOP
-            const int view = gnss_sats_in_view();
-            if (view >= 0) {
-                snprintf(r0, sizeof(r0), "Sat%2u/%u", g->sats, (unsigned)(view > 99 ? 99 : view));
+            int view = gnss_sats_in_view(), used = gnss_sats_used();
+            if (view > 999) view = 999;
+            if (used > 999) used = 999;
+            if (view < 0) {
+                snprintf(r0, sizeof(r0), "Sat%2d/-", used);
+            } else if (view <= 99 && used <= 99) {
+                snprintf(r0, sizeof(r0), "Sat%2d/%d", used, view);
             } else {
-                snprintf(r0, sizeof(r0), "Sat%2u/-", g->sats);
+                snprintf(r0, sizeof(r0), "S%d/%d", used, view); // "S45/120"
             }
             if (g->hdop_valid) {
                 // two decimals below 10, one above: "Q1 H0.92", "Q1 H12.3"
